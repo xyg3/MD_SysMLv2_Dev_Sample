@@ -1,0 +1,11 @@
+# Default ignored files
+/shelf/
+/workspace.xml
+# Environment-dependent path to Maven home directory
+/mavenHomeManager.xml
+.gradle/
+build/
+out/
+.idea/
+*.iml
+.DS_Store
