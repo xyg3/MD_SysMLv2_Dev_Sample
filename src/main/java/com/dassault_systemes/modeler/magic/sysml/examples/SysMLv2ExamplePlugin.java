@@ -1,55 +1,48 @@
 package com.dassault_systemes.modeler.magic.sysml.examples;
 
-import com.dassault_systemes.modeler.magic.kerml.diagram.ui.dnd.CustomDropDiagramHandlerFactory;
-import com.dassault_systemes.modeler.magic.sysml.examples.dnd.CustomDragAndDropSetOwnerImpl;
+import com.dassault_systemes.modeler.magic.sysml.examples.ai.AiModelingPanel;
+import com.dassault_systemes.modeler.magic.sysml.examples.ai.OpenAiModelingAction;
+import com.nomagic.actions.ActionsCategory;
+import com.nomagic.actions.ActionsManager;
 import com.nomagic.magicdraw.actions.ActionsConfiguratorsManager;
+import com.nomagic.magicdraw.actions.BrowserContextAMConfigurator;
 import com.nomagic.magicdraw.plugins.Plugin;
+import com.nomagic.magicdraw.ui.browser.Tree;
 
-/**
- * Example plugin demonstrating how to use the Cameo SysML v2 Open API.
- * <p>
- * This plugin serves as a reference implementation and can be built and run
- * using one of the following approaches:
- * <ul>
- *   <li>
- *     <b>Predefined IntelliJ IDEA configuration</b> —
- *     The environment variable {@code MAGIC_DRAW_INSTALL_DIRECTORY} must be set
- *     to the Cameo/MagicDraw installation directory.
- *   </li>
- *   <li>
- *     <b>Custom IDE setup</b> —
- *     Any IDE may be used, provided that MagicDraw and plugin dependencies are
- *     configured according to the instructions in the Cameo Developer Guide,
- *     which is distributed with the Cameo product documentation.
- *   </li>
- * </ul>
- * <p>
- * The provided {@code build.xml} Ant script can be used in both cases. When using
- * the script, ensure that the Cameo installation directory is correctly specified.
- *
- * @author Mindaugas Genutis
- */
-public class SysMLv2ExamplePlugin extends Plugin
-{
+public class SysMLv2ExamplePlugin extends Plugin {
+
+	private AiModelingPanel aiPanel;
+
 	@Override
-	public void init()
-	{
-		ActionsConfiguratorsManager manager = ActionsConfiguratorsManager.getInstance();
-		manager.addContainmentBrowserContextConfigurator(new SysML2SampleBrowserContextAMConfigurator());
+	public void init() {
+		this.aiPanel = new AiModelingPanel();
 
-		//Registers custom Drag and Drop handler only to diagram.
-		CustomDropDiagramHandlerFactory.register(CustomDragAndDropSetOwnerImpl::new);
+		// 注册 Containment 浏览器树右键菜单
+		ActionsConfiguratorsManager.getInstance().addContainmentBrowserContextConfigurator(new BrowserContextAMConfigurator() {
+			@Override
+			public void configure(ActionsManager manager, Tree tree) {
+				ActionsCategory category = manager.getCategory("AI_SYSML_V2_CATEGORY");
+				if (category == null) {
+					category = new ActionsCategory("AI_SYSML_V2_CATEGORY", "AI 建模");
+					manager.addCategory(category);
+				}
+				category.addAction(new OpenAiModelingAction(aiPanel));
+			}
+
+			@Override
+			public int getPriority() {
+				return BrowserContextAMConfigurator.MEDIUM_PRIORITY;
+			}
+		});
 	}
 
 	@Override
-	public boolean close()
-	{
+	public boolean close() {
 		return true;
 	}
 
 	@Override
-	public boolean isSupported()
-	{
+	public boolean isSupported() {
 		return true;
 	}
 }

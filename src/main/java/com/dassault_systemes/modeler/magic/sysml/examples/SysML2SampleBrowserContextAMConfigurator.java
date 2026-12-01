@@ -1,5 +1,7 @@
 package com.dassault_systemes.modeler.magic.sysml.examples;
 
+import com.dassault_systemes.modeler.magic.sysml.examples.ai.AiModelingPanel;
+import com.dassault_systemes.modeler.magic.sysml.examples.ai.OpenAiModelingAction;
 import com.dassault_systemes.modeler.magic.sysml.examples.rescuedronemodel.CreateRescueDroneModelAction;
 import com.dassault_systemes.modeler.magic.sysml.examples.resources.SysMLv2ExampleResources;
 import com.dassault_systemes.modeler.magic.sysml.examples.textual.ExportTextualAction;
@@ -19,6 +21,11 @@ class SysML2SampleBrowserContextAMConfigurator implements BrowserContextAMConfig
 {
 	static final String SYSML_V2_EXAMPLE_PLUGIN_CATEGORY = SysMLv2ExampleResources.getString("SYSML_V2_EXAMPLE_PLUGIN_CATEGORY");
 
+	private final AiModelingPanel aiPanel;
+
+	public SysML2SampleBrowserContextAMConfigurator(AiModelingPanel aiPanel) {
+		this.aiPanel = aiPanel;
+	}
 	@Override
 	public void configure(ActionsManager actionsManager, Tree tree)
 	{
@@ -28,6 +35,8 @@ class SysML2SampleBrowserContextAMConfigurator implements BrowserContextAMConfig
 		category.addAction(new CreateRescueDroneModelAction());
 
 		category.addAction(getTextualCategory());
+		// 在 configure(ActionsManager manager, Tree browser) 中，把 AI 动作加到现有菜单分类里：
+		category.addAction(new OpenAiModelingAction(aiPanel));
 	}
 
 	public static ActionsCategory getTextualCategory()
