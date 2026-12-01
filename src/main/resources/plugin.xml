@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<plugin
+        id="com.dassault_systemes.SysMLv2ExamplePlugin"
+        name="SysMLv2ExamplePlugin"
+        version="2026x"
+        provider-name="No Magic"
+        class="com.dassault_systemes.modeler.magic.sysml.examples.SysMLv2ExamplePlugin">
+
+    <requires>
+        <api version="1.0"/>
+        <required-plugin id="com.dassault_systemes.modeler.magic.sysml" name="SysML v2"/>
+	</requires>
+	
+	<runtime>
+        <library name="sysmlv2exampleplugin.jar"/>
+    </runtime>
+</plugin>
