@@ -11,6 +11,8 @@ import javax.annotation.CheckForNull;
 import javax.swing.*;
 import java.awt.*;
 import java.awt.datatransfer.StringSelection;
+import java.awt.event.ComponentAdapter;
+import java.awt.event.ComponentEvent;
 import java.io.File;
 import java.io.IOException;
 import java.net.URI;
@@ -43,12 +45,13 @@ public class AiModelingPanel extends JPanel {
     private final JButton settingsBtn = new JButton("⚙ 设置");
     private final JTextArea promptInput = new JTextArea(3, 0);
     private final JButton generateBtn = new JButton("AI 生成并自愈校验");
-    private final JButton applyBtn = new JButton("事务写回勾选 Tab 文本");
+    private final JButton applyBtn = new JButton("事务写回勾选文本");
+    private final JButton newTopicBtn = new JButton("+ 新建话题");
 
-    // 全高度 JTabbedPane 承载每次生成
-    private final JTabbedPane historyTabbedPane = new JTabbedPane(JTabbedPane.TOP);
-    private final List<GenerationTabPanel> tabPanels = new ArrayList<>();
-    private int generationCounter = 0;
+    // 话题 Tab 容器：1 个 Tab = 1 个独立多轮对话话题
+    private final JTabbedPane topicTabbedPane = new JTabbedPane(JTabbedPane.TOP);
+    private final List<TopicTabPanel> topicTabs = new ArrayList<>();
+    private int topicCounter = 0;
 
     private final HttpClient httpClient = HttpClient.newBuilder()
             .connectTimeout(Duration.ofSeconds(15))
@@ -81,33 +84,44 @@ public class AiModelingPanel extends JPanel {
         promptScroll.setHorizontalScrollBarPolicy(ScrollPaneConstants.HORIZONTAL_SCROLLBAR_NEVER);
         topPanel.add(promptScroll, BorderLayout.CENTER);
 
-        JPanel btnPanel = new JPanel(new GridLayout(1, 2, 6, 0));
+        JPanel btnPanel = new JPanel(new GridLayout(1, 3, 6, 0));
         btnPanel.add(generateBtn);
         btnPanel.add(applyBtn);
+        btnPanel.add(newTopicBtn);
         topPanel.add(btnPanel, BorderLayout.SOUTH);
 
         add(topPanel, BorderLayout.NORTH);
 
-        // 中间区域：全高度 TabbedPane
-        historyTabbedPane.setTabLayoutPolicy(JTabbedPane.SCROLL_TAB_LAYOUT);
-        add(historyTabbedPane, BorderLayout.CENTER);
+        // 中间区域：话题 TabbedPane
+        topicTabbedPane.setTabLayoutPolicy(JTabbedPane.SCROLL_TAB_LAYOUT);
+        add(topicTabbedPane, BorderLayout.CENTER);
 
         refreshContextLabel();
-        showInitialEmptyTab();
+        createNewTopicTab(); // 默认初始化第一个话题 Tab
 
         settingsBtn.addActionListener(e -> openSettingsDialog());
         generateBtn.addActionListener(e -> triggerGenerationWithSelfHealing());
         applyBtn.addActionListener(e -> applySelectedSysmlToModel());
+        newTopicBtn.addActionListener(e -> createNewTopicTab());
     }
 
-    private void showInitialEmptyTab() {
-        historyTabbedPane.removeAll();
-        tabPanels.clear();
+    private TopicTabPanel createNewTopicTab() {
+        topicCounter++;
+        String title = "话题 #" + topicCounter;
+        TopicTabPanel tab = new TopicTabPanel(this, topicCounter);
+        topicTabs.add(tab);
+        topicTabbedPane.addTab(title, tab);
+        topicTabbedPane.setSelectedComponent(tab);
+        enforceHistoryLimit();
+        return tab;
+    }
 
-        JPanel emptyPanel = new JPanel(new GridBagLayout());
-        JLabel tipLabel = new JLabel("<html><center><font color='#888888'>暂无生成的模型记录<br>在上方输入需求并点击“AI 生成并自愈校验”<br>每次生成将作为一个全屏 Tab 页独立呈现与检视</font></center></html>");
-        emptyPanel.add(tipLabel);
-        historyTabbedPane.addTab("提示", emptyPanel);
+    private TopicTabPanel getCurrentTopicTab() {
+        Component selected = topicTabbedPane.getSelectedComponent();
+        if (selected instanceof TopicTabPanel) {
+            return (TopicTabPanel) selected;
+        }
+        return createNewTopicTab();
     }
 
     private void refreshContextLabel() {
@@ -165,7 +179,7 @@ public class AiModelingPanel extends JPanel {
     }
 
     // -------------------------------------------------------------
-    // 第 2 步：多层校验自愈，并收集知识库命中轨迹供 Debug 检视
+    // 第 2 步：在当前话题 Tab 内进行多轮生成 + 自愈校验
     // -------------------------------------------------------------
 
     private void triggerGenerationWithSelfHealing() {
@@ -178,30 +192,21 @@ public class AiModelingPanel extends JPanel {
             return;
         }
 
+        TopicTabPanel activeTab = getCurrentTopicTab();
+        // 先抓取本话题下此前已完成的历史轮次，作为多轮上下文
+        List<GenerationRoundPanel> priorRounds = activeTab.getCompletedRoundsSnapshot();
+
         generateBtn.setEnabled(false);
         applyBtn.setEnabled(false);
+        newTopicBtn.setEnabled(false);
 
-        if (tabPanels.isEmpty()) {
-            historyTabbedPane.removeAll();
-        }
-
-        generationCounter++;
-        String timeStr = new SimpleDateFormat("HH:mm:ss").format(new Date());
-        String tabTitle = "#" + generationCounter + " [" + timeStr + "] (生成中...)";
-
-        GenerationTabPanel tab = new GenerationTabPanel(this, generationCounter);
-        tabPanels.add(tab);
-        historyTabbedPane.addTab(tabTitle, tab);
-        historyTabbedPane.setSelectedComponent(tab);
-
-        enforceHistoryLimit();
+        GenerationRoundPanel currentRound = activeTab.addNewRound(userPrompt);
 
         CompletableFuture.runAsync(() -> {
             try {
                 String targetPkg = this.targetNamespaceName.isEmpty() ? "MyPackage" : this.targetNamespaceName;
                 String kbPath = prefs.get(PREF_KB_DIR, "");
 
-                // 用于记录本次引用的知识库文件列表（只存文件路径）
                 List<String> loadedKbFiles = new ArrayList<>();
                 String groundingKnowledge = assembleGroundingKnowledge(kbPath, userPrompt, loadedKbFiles);
 
@@ -216,18 +221,40 @@ public class AiModelingPanel extends JPanel {
                         + "   - 必须在顶部显式声明引入标量库：private import ScalarValues::*;\n"
                         + "   - 标量属性（attribute）严格限制使用 ScalarValues 中的基础类型（Real, Integer, Boolean, String）；\n"
                         + "   - 当在 part usage 中引用某个 part def 时，已自动继承所有属性，严禁在其大括号内重复声明已有属性；\n"
+                        + "   - 如果存在前几轮对话历史，请基于前几轮已生成的 SysML v2 代码进行增量补充或修改，并输出本轮完整可编译的包内代码；\n"
                         + "   - 严禁输出任何中文说明文字或 ```sysml 标记。";
 
-                String userContent = groundingKnowledge + "\n"
-                        + (!existingSymbols.isEmpty() ? "【当前包已存在的元素与类型】：\n" + String.join(", ", existingSymbols) + "\n\n" : "")
-                        + (!currentContextText.isEmpty() ? "【当前包已有 SysML v2 代码】：\n" + currentContextText + "\n\n" : "")
-                        + "【本次架构建模需求】：\n" + userPrompt;
+                // 组装多轮对话消息列表
+                List<String[]> messages = new ArrayList<>();
+                messages.add(new String[]{"system", systemPrompt});
 
-                // 记录简化的调试信息：Prompt 概要 + 仅引用的知识库文件路径
-                tab.setDebugInfo(userPrompt, targetPkg, systemPrompt, loadedKbFiles);
+                String baseContext = groundingKnowledge + "\n"
+                        + (!existingSymbols.isEmpty() ? "【当前包已存在的元素与类型】：\n" + String.join(", ", existingSymbols) + "\n\n" : "")
+                        + (!currentContextText.isEmpty() ? "【当前包已有 SysML v2 代码】：\n" + currentContextText + "\n\n" : "");
+
+                if (priorRounds.isEmpty()) {
+                    messages.add(new String[]{"user", baseContext + "【本次架构建模需求】：\n" + userPrompt});
+                } else {
+                    // 第 1 轮附带完整知识库与模型上下文
+                    GenerationRoundPanel first = priorRounds.get(0);
+                    messages.add(new String[]{"user", baseContext + "【第 1 轮架构建模需求】：\n" + first.getUserPrompt()});
+                    messages.add(new String[]{"assistant", first.getCode()});
+
+                    // 中间历史轮次
+                    for (int i = 1; i < priorRounds.size(); i++) {
+                        GenerationRoundPanel r = priorRounds.get(i);
+                        messages.add(new String[]{"user", "【第 " + r.getRoundNumber() + " 轮架构建模需求】：\n" + r.getUserPrompt()});
+                        messages.add(new String[]{"assistant", r.getCode()});
+                    }
+
+                    // 当前最新轮次
+                    messages.add(new String[]{"user", "【第 " + currentRound.getRoundNumber() + " 轮增量/修改需求】：\n" + userPrompt});
+                }
+
+                currentRound.setDebugInfo(userPrompt, targetPkg, systemPrompt, priorRounds.size(), loadedKbFiles);
 
                 // 发起首次生成
-                String candidateSysml = doHttpRequest(systemPrompt, userContent);
+                String candidateSysml = doHttpRequest(messages);
                 String lastError = null;
 
                 // 闭环自愈验证
@@ -235,25 +262,30 @@ public class AiModelingPanel extends JPanel {
                     final String toValidate = sanitizeSysMLText(candidateSysml);
                     final int step = attempt + 1;
 
-                    SwingUtilities.invokeLater(() -> tab.updateContent("// 正在通过 CATIA Magic 编译器预检语法 (轮次 " + step + ")...\n\n" + toValidate));
+                    SwingUtilities.invokeLater(() -> {
+                        currentRound.updateContent("// 正在通过 CATIA Magic 编译器预检语法 (轮次 " + step + ")...\n\n" + toValidate);
+                        activeTab.refreshLayout();
+                    });
 
                     lastError = dryRunValidate(project, toValidate);
 
                     if (lastError == null) {
                         final String finalCode = toValidate;
                         SwingUtilities.invokeLater(() -> {
-                            tab.markSuccess(finalCode);
-                            updateTabTitle(tab, "#" + tab.getIndex() + " ✅ 通过");
-                            selectOnlyThisTabForApply(tab);
-                            generateBtn.setEnabled(true);
-                            applyBtn.setEnabled(true);
+                            currentRound.markSuccess(finalCode);
+                            activeTab.selectOnlyThisRoundForApply(currentRound);
+                            activeTab.refreshLayout();
+                            enableActionButtons();
                         });
                         return;
                     }
 
                     if (attempt < MAX_SELF_HEALING_RETRIES) {
                         final String err = lastError;
-                        SwingUtilities.invokeLater(() -> tab.updateContent("// ⚠️ 发现语法错误: " + err + "\n// 正在自动触发 AI 自愈修复 (第 " + step + " 次)..."));
+                        SwingUtilities.invokeLater(() -> {
+                            currentRound.updateContent("// ⚠️ 发现语法错误: " + err + "\n// 正在自动触发 AI 自愈修复 (第 " + step + " 次)...");
+                            activeTab.refreshLayout();
+                        });
                         candidateSysml = callLlmSelfHealing(toValidate, lastError);
                     }
                 }
@@ -261,43 +293,34 @@ public class AiModelingPanel extends JPanel {
                 final String finalFailedCode = sanitizeSysMLText(candidateSysml);
                 final String finalErrorMsg = lastError;
                 SwingUtilities.invokeLater(() -> {
-                    tab.markFailed(finalFailedCode, finalErrorMsg);
-                    updateTabTitle(tab, "#" + tab.getIndex() + " ❌ 错误");
-                    generateBtn.setEnabled(true);
-                    applyBtn.setEnabled(true);
+                    currentRound.markFailed(finalFailedCode, finalErrorMsg);
+                    activeTab.refreshLayout();
+                    enableActionButtons();
                 });
 
             } catch (Exception ex) {
                 SwingUtilities.invokeLater(() -> {
-                    tab.markFailed("// 调用过程异常：" + ex.getMessage(), ex.getMessage());
-                    updateTabTitle(tab, "#" + tab.getIndex() + " ❌ 异常");
-                    generateBtn.setEnabled(true);
-                    applyBtn.setEnabled(true);
+                    currentRound.markFailed("// 调用过程异常：" + ex.getMessage(), ex.getMessage());
+                    activeTab.refreshLayout();
+                    enableActionButtons();
                 });
             }
         });
     }
 
-    private void updateTabTitle(GenerationTabPanel tab, String title) {
-        int idx = historyTabbedPane.indexOfComponent(tab);
-        if (idx >= 0) {
-            historyTabbedPane.setTitleAt(idx, title);
-        }
-    }
-
-    private void selectOnlyThisTabForApply(GenerationTabPanel targetTab) {
-        for (GenerationTabPanel t : tabPanels) {
-            t.setSelected(t == targetTab);
-        }
+    private void enableActionButtons() {
+        generateBtn.setEnabled(true);
+        applyBtn.setEnabled(true);
+        newTopicBtn.setEnabled(true);
     }
 
     private void enforceHistoryLimit() {
         int max = getMaxHistoryLimit();
         if (max <= 0) return;
 
-        while (tabPanels.size() > max) {
-            GenerationTabPanel oldest = tabPanels.remove(0);
-            historyTabbedPane.remove(oldest);
+        while (topicTabs.size() > max && topicTabs.size() > 1) {
+            TopicTabPanel oldest = topicTabs.remove(0);
+            topicTabbedPane.remove(oldest);
         }
     }
 
@@ -329,7 +352,7 @@ public class AiModelingPanel extends JPanel {
     }
 
     // -------------------------------------------------------------
-    // 事务写回勾选 Tab 文本
+    // 事务写回当前话题 Tab 中勾选的轮次文本
     // -------------------------------------------------------------
 
     private void applySelectedSysmlToModel() {
@@ -339,15 +362,11 @@ public class AiModelingPanel extends JPanel {
             return;
         }
 
-        List<String> selectedCodes = new ArrayList<>();
-        for (GenerationTabPanel tab : tabPanels) {
-            if (tab.isSelected() && !tab.getCode().isBlank()) {
-                selectedCodes.add(tab.getCode());
-            }
-        }
+        TopicTabPanel activeTab = getCurrentTopicTab();
+        List<String> selectedCodes = activeTab.getSelectedCodes();
 
         if (selectedCodes.isEmpty()) {
-            JOptionPane.showMessageDialog(this, "请在上方至少勾选一个需要写回模型的 Tab 页！", "提示", JOptionPane.WARNING_MESSAGE);
+            JOptionPane.showMessageDialog(this, "请在当前话题页中至少勾选一轮需要写回模型的文本！", "提示", JOptionPane.WARNING_MESSAGE);
             return;
         }
 
@@ -361,10 +380,14 @@ public class AiModelingPanel extends JPanel {
         try {
             SessionManager.getInstance().executeInsideSession(
                     project,
-                    "AI Import SysML v2 (Selected " + selectedCodes.size() + " Tabs)",
+                    "AI Import SysML v2 (Selected " + selectedCodes.size() + " Rounds)",
                     () -> SysMLTextualNotationUtils.importTextual(project, textToImport)
             );
-            JOptionPane.showMessageDialog(this, "已成功将勾选的 " + selectedCodes.size() + " 个 Tab 模型文本写回当前包（支持 Ctrl+Z 撤销）。");
+            // 写回成功后刷新当前 Namespace 上下文
+            if (this.targetNamespace != null) {
+                setTargetNamespace(this.targetNamespace);
+            }
+            JOptionPane.showMessageDialog(this, "已成功将当前话题勾选的 " + selectedCodes.size() + " 轮模型文本写回当前包（支持 Ctrl+Z 撤销）。");
         } catch (Exception ex) {
             Application.getInstance().getGUILog().showError("最终写回失败：" + ex.getMessage());
         }
@@ -385,90 +408,260 @@ public class AiModelingPanel extends JPanel {
     }
 
     // -------------------------------------------------------------
-    // 独立全高度 Tab 页面板（精简的 Debug 检视：Prompt 概览 + 命中的知识库文件列表）
+    // 话题 Tab 面板：内部容纳多轮生成记录，外层统一滚动
     // -------------------------------------------------------------
 
-    private static class GenerationTabPanel extends JPanel {
-        private final int index;
-        private final JCheckBox checkBox = new JCheckBox("写回此项");
-        private final JLabel statusLabel = new JLabel();
-        private final JButton copyBtn = new JButton("📋 复制文本");
-        private final JButton debugBtn = new JButton("🔍 检视本次 Prompt");
-        private final JTextArea codeArea = new JTextArea();
+    private static class TopicTabPanel extends JPanel {
+        private final AiModelingPanel parent;
+        private final int topicIndex;
+        private final JPanel roundsContainer = new ScrollablePanel();
+        private final JScrollPane outerScrollPane;
+        private final List<GenerationRoundPanel> rounds = new ArrayList<>();
+        private final JLabel emptyTipLabel = new JLabel("<html><center><font color='#888888'>当前话题暂无生成记录<br>在上方输入需求并点击“AI 生成并自愈校验”<br>同一话题内的多次生成将依次追加在此页，并自动继承前序代码上下文</font></center></html>");
 
-        // 简化的调试数据
+        public TopicTabPanel(AiModelingPanel parent, int topicIndex) {
+            this.parent = parent;
+            this.topicIndex = topicIndex;
+            setLayout(new BorderLayout());
+
+            roundsContainer.setLayout(new BoxLayout(roundsContainer, BoxLayout.Y_AXIS));
+            roundsContainer.setBackground(Color.WHITE);
+            roundsContainer.setBorder(BorderFactory.createEmptyBorder(6, 6, 6, 6));
+
+            emptyTipLabel.setAlignmentX(Component.CENTER_ALIGNMENT);
+            roundsContainer.add(Box.createVerticalGlue());
+            roundsContainer.add(emptyTipLabel);
+            roundsContainer.add(Box.createVerticalGlue());
+
+            outerScrollPane = new JScrollPane(roundsContainer);
+            outerScrollPane.setHorizontalScrollBarPolicy(ScrollPaneConstants.HORIZONTAL_SCROLLBAR_NEVER);
+            outerScrollPane.setVerticalScrollBarPolicy(ScrollPaneConstants.VERTICAL_SCROLLBAR_AS_NEEDED);
+            outerScrollPane.getVerticalScrollBar().setUnitIncrement(16);
+
+            add(outerScrollPane, BorderLayout.CENTER);
+
+            outerScrollPane.getViewport().addComponentListener(new ComponentAdapter() {
+                private int lastWidth = -1;
+
+                @Override
+                public void componentResized(ComponentEvent e) {
+                    int currentWidth = outerScrollPane.getViewport().getWidth();
+                    if (currentWidth > 0 && currentWidth != lastWidth) {
+                        lastWidth = currentWidth;
+                        // 宽度变化后，异步触发一次重排，按新宽度重新计算每轮代码的折行高度
+                        SwingUtilities.invokeLater(() -> refreshLayout());
+                    }
+                }
+            });
+        }
+
+        public List<GenerationRoundPanel> getCompletedRoundsSnapshot() {
+            List<GenerationRoundPanel> snapshot = new ArrayList<>();
+            for (GenerationRoundPanel r : rounds) {
+                if (r.isCompletedWithCode()) {
+                    snapshot.add(r);
+                }
+            }
+            return snapshot;
+        }
+
+        public GenerationRoundPanel addNewRound(String userPrompt) {
+            if (rounds.isEmpty()) {
+                roundsContainer.removeAll();
+            } else {
+                // 发起新一轮时，自动折叠前面已完成的旧轮次以保持界面清爽
+                for (GenerationRoundPanel old : rounds) {
+                    old.setExpanded(false);
+                }
+            }
+
+            int roundNum = rounds.size() + 1;
+            GenerationRoundPanel roundPanel = new GenerationRoundPanel(parent, this, roundNum, userPrompt);
+            rounds.add(roundPanel);
+            roundsContainer.add(roundPanel);
+            roundsContainer.add(Box.createVerticalStrut(8));
+
+            refreshLayout();
+            scrollToBottom();
+            return roundPanel;
+        }
+
+        public void selectOnlyThisRoundForApply(GenerationRoundPanel target) {
+            for (GenerationRoundPanel r : rounds) {
+                r.setSelected(r == target);
+            }
+        }
+
+        public List<String> getSelectedCodes() {
+            List<String> list = new ArrayList<>();
+            for (GenerationRoundPanel r : rounds) {
+                if (r.isSelected() && !r.getCode().isBlank()) {
+                    list.add(r.getCode());
+                }
+            }
+            return list;
+        }
+
+        public void refreshLayout() {
+            roundsContainer.revalidate();
+            roundsContainer.repaint();
+        }
+
+        private void scrollToBottom() {
+            SwingUtilities.invokeLater(() -> {
+                JScrollBar vBar = outerScrollPane.getVerticalScrollBar();
+                vBar.setValue(vBar.getMaximum());
+            });
+        }
+    }
+
+    // -------------------------------------------------------------
+    // 单轮生成区块：支持随面板宽度动态折行、高度自适应、折叠开关与 Debug 检视
+    // -------------------------------------------------------------
+
+    private static class GenerationRoundPanel extends JPanel {
+        private final int roundNumber;
+        private final String userPrompt;
+        private final JButton toggleBtn = new JButton("▼");
+        private final JCheckBox checkBox = new JCheckBox("写回");
+        private final JLabel headerInfoLabel = new JLabel();
+        private final JLabel statusLabel = new JLabel();
+        private final JButton copyBtn = new JButton("📋 复制");
+        private final JButton debugBtn = new JButton("🔍 检视");
+        private final JTextArea codeArea = new JTextArea();
+        private final JScrollPane codeScrollPane;
+
+        private boolean expanded = true;
+        private boolean completedWithCode = false;
         private String debugPromptSummary = "";
         private final List<String> loadedKbFileList = new ArrayList<>();
 
-        public GenerationTabPanel(AiModelingPanel parent, int index) {
-            this.index = index;
-            setLayout(new BorderLayout(4, 4));
-            setBorder(BorderFactory.createEmptyBorder(6, 6, 6, 6));
+        public GenerationRoundPanel(AiModelingPanel root, TopicTabPanel parentTopic, int roundNumber, String userPrompt) {
+            this.roundNumber = roundNumber;
+            this.userPrompt = userPrompt;
 
-            JPanel toolBar = new JPanel(new BorderLayout(8, 0));
-            toolBar.setBorder(BorderFactory.createEmptyBorder(2, 2, 6, 2));
+            setLayout(new BorderLayout(0, 0));
+            setBorder(BorderFactory.createLineBorder(new Color(205, 212, 220), 1, true));
+            setBackground(Color.WHITE);
 
-            checkBox.setSelected(true);
-            checkBox.setOpaque(false);
+            // 头部栏：清晰区分每一轮
+            JPanel headerBar = new JPanel(new BorderLayout(6, 0));
+            headerBar.setBackground(new Color(240, 244, 248));
+            headerBar.setBorder(BorderFactory.createCompoundBorder(
+                    BorderFactory.createMatteBorder(0, 0, 1, 0, new Color(220, 225, 230)),
+                    BorderFactory.createEmptyBorder(4, 6, 4, 6)
+            ));
+
+            toggleBtn.setMargin(new Insets(1, 5, 1, 5));
+            toggleBtn.setFont(new Font(Font.SANS_SERIF, Font.BOLD, 11));
+            toggleBtn.setFocusPainted(false);
+            toggleBtn.addActionListener(e -> {
+                setExpanded(!expanded);
+                parentTopic.refreshLayout();
+            });
 
             String timeStr = new SimpleDateFormat("HH:mm:ss").format(new Date());
-            statusLabel.setText("<html><font color='#666666'>[" + timeStr + "]</font> <font color='#0066cc'>正在调用生成...</font></html>");
+            String promptSnippet = userPrompt.replace("\n", " ");
+            if (promptSnippet.length() > 26) {
+                promptSnippet = promptSnippet.substring(0, 26) + "...";
+            }
+            headerInfoLabel.setText("<html><b>第 " + roundNumber + " 轮</b> <font color='#666666'>[" + timeStr + "]</font> "
+                    + "<font color='#444444'>" + escapeHtml(promptSnippet) + "</font></html>");
+            headerInfoLabel.setToolTipText(userPrompt);
 
-            JPanel leftPanel = new JPanel(new FlowLayout(FlowLayout.LEFT, 6, 0));
-            leftPanel.add(checkBox);
-            leftPanel.add(statusLabel);
+            statusLabel.setText("<html><font color='#0066cc'>生成中...</font></html>");
 
-            JPanel rightPanel = new JPanel(new FlowLayout(FlowLayout.RIGHT, 6, 0));
-            debugBtn.setFont(new Font(Font.SANS_SERIF, Font.PLAIN, 12));
-            debugBtn.addActionListener(e -> showDebugDialog(parent));
+            // 改为 BorderLayout，防止侧边栏变窄时把右侧按钮挤掉
+            JPanel leftHeader = new JPanel(new BorderLayout(5, 0));
+            leftHeader.setOpaque(false);
+            leftHeader.add(toggleBtn, BorderLayout.WEST);
+            leftHeader.add(headerInfoLabel, BorderLayout.CENTER);
+            leftHeader.add(statusLabel, BorderLayout.EAST);
 
-            copyBtn.setFont(new Font(Font.SANS_SERIF, Font.PLAIN, 12));
+            checkBox.setSelected(false);
+            checkBox.setOpaque(false);
+
+            debugBtn.setMargin(new Insets(1, 6, 1, 6));
+            debugBtn.setFont(new Font(Font.SANS_SERIF, Font.PLAIN, 11));
+            debugBtn.addActionListener(e -> showDebugDialog(root));
+
+            copyBtn.setMargin(new Insets(1, 6, 1, 6));
+            copyBtn.setFont(new Font(Font.SANS_SERIF, Font.PLAIN, 11));
             copyBtn.addActionListener(e -> {
                 StringSelection selection = new StringSelection(codeArea.getText());
                 Toolkit.getDefaultToolkit().getSystemClipboard().setContents(selection, null);
                 copyBtn.setText("✅ 已复制");
-                Timer t = new Timer(1500, evt -> copyBtn.setText("📋 复制文本"));
+                Timer t = new Timer(1500, evt -> copyBtn.setText("📋 复制"));
                 t.setRepeats(false);
                 t.start();
             });
 
-            rightPanel.add(debugBtn);
-            rightPanel.add(copyBtn);
+            JPanel rightHeader = new JPanel(new FlowLayout(FlowLayout.RIGHT, 4, 0));
+            rightHeader.setOpaque(false);
+            rightHeader.add(checkBox);
+            rightHeader.add(debugBtn);
+            rightHeader.add(copyBtn);
 
-            toolBar.add(leftPanel, BorderLayout.WEST);
-            toolBar.add(rightPanel, BorderLayout.EAST);
-            add(toolBar, BorderLayout.NORTH);
+            headerBar.add(leftHeader, BorderLayout.CENTER);
+            headerBar.add(rightHeader, BorderLayout.EAST);
+            add(headerBar, BorderLayout.NORTH);
 
+            // 代码展示区：开启自动折行，高度随实际折行后的行数自适应
             codeArea.setFont(new Font(Font.MONOSPACED, Font.PLAIN, 13));
-            codeArea.setLineWrap(false);
+            codeArea.setLineWrap(true);
+            codeArea.setWrapStyleWord(true);
             codeArea.setEditable(false);
-            codeArea.setMargin(new Insets(6, 8, 6, 8));
+            codeArea.setMargin(new Insets(8, 10, 8, 10));
+            codeArea.setText("// 正在请求模型生成...");
 
-            JScrollPane codeScrollPane = new JScrollPane(codeArea);
-            codeScrollPane.setHorizontalScrollBarPolicy(ScrollPaneConstants.HORIZONTAL_SCROLLBAR_AS_NEEDED);
-            codeScrollPane.setVerticalScrollBarPolicy(ScrollPaneConstants.VERTICAL_SCROLLBAR_AS_NEEDED);
+            codeScrollPane = new JScrollPane(codeArea) {
+                @Override
+                public Dimension getPreferredSize() {
+                    Dimension areaPref = codeArea.getPreferredSize();
+                    int h = Math.max(48, areaPref.height + 22);
+                    // 宽度给小基准值，由外层 ScrollablePanel 锁定视口宽度，避免反向撑宽卡片
+                    return new Dimension(100, h);
+                }
+            };
+            codeScrollPane.setBorder(BorderFactory.createEmptyBorder());
+            codeScrollPane.setVerticalScrollBarPolicy(ScrollPaneConstants.VERTICAL_SCROLLBAR_NEVER);
+            codeScrollPane.setHorizontalScrollBarPolicy(ScrollPaneConstants.HORIZONTAL_SCROLLBAR_NEVER);
             add(codeScrollPane, BorderLayout.CENTER);
         }
 
-        public void setDebugInfo(String userPrompt, String targetPkg, String systemPrompt, List<String> kbFiles) {
+        @Override
+        public Dimension getMaximumSize() {
+            Dimension pref = getPreferredSize();
+            return new Dimension(Integer.MAX_VALUE, pref.height);
+        }
+
+        public void setExpanded(boolean expanded) {
+            this.expanded = expanded;
+            toggleBtn.setText(expanded ? "▼" : "▶");
+            codeScrollPane.setVisible(expanded);
+            revalidate();
+        }
+
+        public void setDebugInfo(String userPrompt, String targetPkg, String systemPrompt, int inheritedRoundsCount, List<String> kbFiles) {
             this.loadedKbFileList.clear();
             if (kbFiles != null) {
                 this.loadedKbFileList.addAll(kbFiles);
             }
 
-            this.debugPromptSummary = "【目标包名】: " + targetPkg + "\n"
-                    + "【建模需求输入】:\n" + userPrompt + "\n\n"
-                    + "【当前 System 规则骨架 (固定)】:\n" + systemPrompt;
+            this.debugPromptSummary = "【轮次】: 第 " + roundNumber + " 轮\n"
+                    + "【目标包名】: " + targetPkg + "\n"
+                    + "【多轮上下文】: " + (inheritedRoundsCount > 0 ? "已自动带入本话题前 " + inheritedRoundsCount + " 轮代码与需求" : "无（本话题首轮）") + "\n"
+                    + "【本轮建模需求】:\n" + userPrompt + "\n\n"
+                    + "【当前 System 规则骨架】:\n" + systemPrompt;
         }
 
         private void showDebugDialog(Component parentComponent) {
             Window win = SwingUtilities.getWindowAncestor(parentComponent);
-            JDialog dlg = new JDialog(win, "🔍 本次生成调用检视 (Tab #" + index + ")", Dialog.ModalityType.MODELESS);
+            JDialog dlg = new JDialog(win, "🔍 本轮调用检视 (第 " + roundNumber + " 轮)", Dialog.ModalityType.MODELESS);
             dlg.setLayout(new BorderLayout(8, 8));
 
             JTabbedPane debugTabs = new JTabbedPane();
 
-            // Tab 1: Prompt 概览文本
             JTextArea promptArea = new JTextArea(debugPromptSummary);
             promptArea.setFont(new Font(Font.MONOSPACED, Font.PLAIN, 12));
             promptArea.setEditable(false);
@@ -476,12 +669,11 @@ public class AiModelingPanel extends JPanel {
             promptArea.setWrapStyleWord(true);
             debugTabs.addTab("Prompt 概览", new JScrollPane(promptArea));
 
-            // Tab 2: 仅显示引用的 *.sysml 知识库文件列表（只显示文件名和路径）
             StringBuilder fileListText = new StringBuilder();
             if (loadedKbFileList.isEmpty()) {
                 fileListText.append("未加载任何外部本地知识库文件（使用内置基础规则）。\n");
             } else {
-                fileListText.append("本次生成共参考了知识库中的 ").append(loadedKbFileList.size()).append(" 个规范与范例文件：\n\n");
+                fileListText.append("本轮生成共参考了知识库中的 ").append(loadedKbFileList.size()).append(" 个规范与范例文件：\n\n");
                 for (int i = 0; i < loadedKbFileList.size(); i++) {
                     fileListText.append(String.format("[%02d] %s\n", (i + 1), loadedKbFileList.get(i)));
                 }
@@ -520,25 +712,37 @@ public class AiModelingPanel extends JPanel {
 
         public void updateContent(String text) {
             codeArea.setText(text);
+            revalidate();
         }
 
         public void markSuccess(String finalCode) {
-            String timeStr = new SimpleDateFormat("HH:mm:ss").format(new Date());
-            statusLabel.setText("<html><font color='#666666'>[" + timeStr + "]</font> <b style='color:#008800;'>✅ 预检合规</b></html>");
+            this.completedWithCode = true;
+            this.checkBox.setSelected(true);
+            statusLabel.setText("<html><b style='color:#008800;'>✅ 预检合规</b></html>");
             codeArea.setText(finalCode);
-            codeArea.setBackground(new Color(250, 255, 250));
+            codeArea.setBackground(new Color(249, 255, 249));
+            setExpanded(true);
         }
 
         public void markFailed(String finalCode, String error) {
+            this.completedWithCode = !finalCode.startsWith("// 调用过程异常");
             this.checkBox.setSelected(false);
-            String timeStr = new SimpleDateFormat("HH:mm:ss").format(new Date());
-            statusLabel.setText("<html><font color='#666666'>[" + timeStr + "]</font> <b style='color:#cc0000;'>❌ 存在错误</b></html>");
+            statusLabel.setText("<html><b style='color:#cc0000;'>❌ 存在错误</b></html>");
             codeArea.setText(finalCode);
-            codeArea.setBackground(new Color(255, 250, 250));
+            codeArea.setBackground(new Color(255, 249, 249));
+            setExpanded(true);
         }
 
-        public int getIndex() {
-            return index;
+        public int getRoundNumber() {
+            return roundNumber;
+        }
+
+        public String getUserPrompt() {
+            return userPrompt;
+        }
+
+        public boolean isCompletedWithCode() {
+            return completedWithCode && !getCode().isBlank();
         }
 
         public boolean isSelected() {
@@ -555,7 +759,7 @@ public class AiModelingPanel extends JPanel {
     }
 
     // -------------------------------------------------------------
-    // 本地知识库切片装配引擎 (Grounding Engine) - 记录加载的文件路径
+    // 本地知识库切片装配引擎 (Grounding Engine) - 仅记录相对分类路径
     // -------------------------------------------------------------
 
     private String assembleGroundingKnowledge(String kbRootPath, String userPrompt, List<String> loadedFilesTracker) {
@@ -635,7 +839,7 @@ public class AiModelingPanel extends JPanel {
             }
         }
         if (count == 0 && files.length > 0) {
-            appendSingleFile(sb, files[0], loadedFilesTracker); // 取第 1 个样本兜底
+            appendSingleFile(sb, files[0], loadedFilesTracker);
         }
     }
 
@@ -647,14 +851,14 @@ public class AiModelingPanel extends JPanel {
                 if (loadedFilesTracker != null) {
                     loadedFilesTracker.add(displayPath);
                 }
-                sb.append("/* --- 参考资料: ").append(file.getParentFile().getName()).append("/").append(file.getName()).append(" --- */\n");
+                sb.append("/* --- 参考资料: ").append(displayPath).append(" --- */\n");
                 sb.append(content).append("\n\n");
             }
         } catch (IOException ignored) {}
     }
 
     // -------------------------------------------------------------
-    // LLM 请求调用逻辑
+    // LLM 请求调用逻辑（支持多轮 messages 数组）
     // -------------------------------------------------------------
 
     private String callLlmSelfHealing(String faultyCode, String compilerError) throws Exception {
@@ -674,17 +878,28 @@ public class AiModelingPanel extends JPanel {
                 + "【CATIA Magic 编译器返回的报错】：\n" + compilerError + "\n\n"
                 + "请输出修复后的完整正确代码：";
 
-        return doHttpRequest(systemPrompt, userContent);
+        List<String[]> messages = new ArrayList<>();
+        messages.add(new String[]{"system", systemPrompt});
+        messages.add(new String[]{"user", userContent});
+        return doHttpRequest(messages);
     }
 
-    private String doHttpRequest(String systemPrompt, String userContent) throws Exception {
+    private String doHttpRequest(List<String[]> messages) throws Exception {
+        StringBuilder msgJson = new StringBuilder("[");
+        for (int i = 0; i < messages.size(); i++) {
+            if (i > 0) msgJson.append(",");
+            String role = messages.get(i)[0];
+            String content = messages.get(i)[1];
+            msgJson.append("{\"role\":\"").append(escapeJson(role)).append("\",")
+                    .append("\"content\":\"").append(escapeJson(content)).append("\"}");
+        }
+        msgJson.append("]");
+
         String body = "{"
                 + "\"model\":\"" + escapeJson(getModelName()) + "\","
                 + "\"temperature\":0.0,"
-                + "\"messages\":["
-                + "{\"role\":\"system\",\"content\":\"" + escapeJson(systemPrompt) + "\"},"
-                + "{\"role\":\"user\",\"content\":\"" + escapeJson(userContent) + "\"}"
-                + "]}";
+                + "\"messages\":" + msgJson
+                + "}";
 
         HttpRequest.Builder reqBuilder = HttpRequest.newBuilder()
                 .uri(URI.create(getApiUrl()))
@@ -776,7 +991,7 @@ public class AiModelingPanel extends JPanel {
         formPanel.add(modelField, gbc);
 
         gbc.gridx = 0; gbc.gridy = 3; gbc.weightx = 0.0;
-        formPanel.add(new JLabel("历史保存条数:"), gbc);
+        formPanel.add(new JLabel("话题保留上限:"), gbc);
         gbc.gridx = 1; gbc.gridy = 3; gbc.weightx = 1.0;
         formPanel.add(historyLimitBox, gbc);
 
@@ -870,5 +1085,32 @@ public class AiModelingPanel extends JPanel {
             }
         }
         return sb.toString();
+    }
+
+    private static class ScrollablePanel extends JPanel implements Scrollable {
+        @Override
+        public Dimension getPreferredScrollableViewportSize() {
+            return getPreferredSize();
+        }
+
+        @Override
+        public int getScrollableUnitIncrement(Rectangle visibleRect, int orientation, int direction) {
+            return 16;
+        }
+
+        @Override
+        public int getScrollableBlockIncrement(Rectangle visibleRect, int orientation, int direction) {
+            return 64;
+        }
+
+        @Override
+        public boolean getScrollableTracksViewportWidth() {
+            return true; // 强制容器宽度始终等于显示框可视宽度
+        }
+
+        @Override
+        public boolean getScrollableTracksViewportHeight() {
+            return false;
+        }
     }
 }
