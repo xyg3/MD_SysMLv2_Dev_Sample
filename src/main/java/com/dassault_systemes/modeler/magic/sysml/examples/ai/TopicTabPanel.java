@@ -13,25 +13,23 @@ import java.util.List;
 public class TopicTabPanel extends JPanel {
 
     private final Component dialogOwner;
-    private final int topicIndex;
     private final JPanel roundsContainer = new ScrollablePanel();
     private final JScrollPane outerScrollPane;
     private final List<GenerationRoundPanel> rounds = new ArrayList<>();
-    private final JLabel emptyTipLabel = new JLabel(
-            "<html><center><font color='#888888'>当前话题暂无生成记录<br>"
-                    + "在上方输入需求并点击“AI 生成并自愈校验”<br>"
-                    + "同一话题内的多次生成将依次追加在此页，并自动继承前序代码上下文</font></center></html>"
-    );
 
-    public TopicTabPanel(Component dialogOwner, int topicIndex) {
+    public TopicTabPanel(Component dialogOwner) {
         this.dialogOwner = dialogOwner;
-        this.topicIndex = topicIndex;
         setLayout(new BorderLayout());
 
         roundsContainer.setLayout(new BoxLayout(roundsContainer, BoxLayout.Y_AXIS));
         roundsContainer.setBackground(Color.WHITE);
         roundsContainer.setBorder(BorderFactory.createEmptyBorder(6, 6, 6, 6));
 
+        JLabel emptyTipLabel = new JLabel(
+                "<html><center><font color='#888888'>当前话题暂无生成记录<br>"
+                        + "在上方输入需求并点击“AI 生成并自愈校验”<br>"
+                        + "同一话题内的多次生成将依次追加在此页，并自动继承前序代码上下文</font></center></html>"
+        );
         emptyTipLabel.setAlignmentX(Component.CENTER_ALIGNMENT);
         roundsContainer.add(Box.createVerticalGlue());
         roundsContainer.add(emptyTipLabel);

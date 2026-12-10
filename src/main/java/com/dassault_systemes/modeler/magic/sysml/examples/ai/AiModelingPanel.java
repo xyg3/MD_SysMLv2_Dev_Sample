@@ -101,7 +101,7 @@ public class AiModelingPanel extends JPanel {
     private TopicTabPanel createNewTopicTab() {
         topicCounter++;
         String title = "话题 #" + topicCounter;
-        TopicTabPanel tab = new TopicTabPanel(this, topicCounter);
+        TopicTabPanel tab = new TopicTabPanel(this );
         topicTabs.add(tab);
         topicTabbedPane.addTab(title, tab);
         topicTabbedPane.setSelectedComponent(tab);
