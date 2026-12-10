@@ -1,11 +1,15 @@
 package com.dassault_systemes.modeler.magic.sysml.examples.ai;
 
+import com.dassault_systemes.modeler.kerml.model.Elements;
 import com.dassault_systemes.modeler.kerml.model.kerml.Element;
 import com.dassault_systemes.modeler.kerml.model.kerml.Namespace;
 import com.dassault_systemes.modeler.magic.sysml.textual.texteditor.ui.SysMLTextualNotationUtils;
 import com.nomagic.magicdraw.core.Application;
 import com.nomagic.magicdraw.core.Project;
 import com.nomagic.magicdraw.openapi.uml.SessionManager;
+import com.nomagic.magicdraw.ui.browser.Browser;
+import com.nomagic.magicdraw.ui.browser.BrowserTabTree;
+import com.nomagic.magicdraw.ui.browser.Node;
 
 import javax.annotation.CheckForNull;
 import javax.swing.*;
@@ -42,10 +46,11 @@ public class AiModelingPanel extends JPanel {
     private final Preferences prefs = Preferences.userNodeForPackage(AiModelingPanel.class);
 
     private final JLabel contextLabel = new JLabel("<html>当前上下文：<font color='gray'>未选择 Namespace</font></html>");
+    private final JButton syncBtn = new JButton("🔄 同步选中包");
     private final JButton settingsBtn = new JButton("⚙ 设置");
     private final JTextArea promptInput = new JTextArea(3, 0);
     private final JButton generateBtn = new JButton("AI 生成并自愈校验");
-    private final JButton applyBtn = new JButton("事务写回勾选文本");
+    private final JButton applyBtn = new JButton("更新到 Textual Editor");
     private final JButton newTopicBtn = new JButton("+ 新建话题");
 
     // 话题 Tab 容器：1 个 Tab = 1 个独立多轮对话话题
@@ -74,8 +79,13 @@ public class AiModelingPanel extends JPanel {
         // 顶部操作区
         JPanel contextHeaderPanel = new JPanel(new BorderLayout(6, 0));
         contextHeaderPanel.add(contextLabel, BorderLayout.CENTER);
+
+        JPanel headerRightBtns = new JPanel(new FlowLayout(FlowLayout.RIGHT, 4, 0));
+        syncBtn.setMargin(new Insets(2, 6, 2, 6));
         settingsBtn.setMargin(new Insets(2, 6, 2, 6));
-        contextHeaderPanel.add(settingsBtn, BorderLayout.EAST);
+        headerRightBtns.add(syncBtn);
+        headerRightBtns.add(settingsBtn);
+        contextHeaderPanel.add(headerRightBtns, BorderLayout.EAST);
 
         JPanel topPanel = new JPanel(new BorderLayout(6, 6));
         topPanel.add(contextHeaderPanel, BorderLayout.NORTH);
@@ -99,6 +109,7 @@ public class AiModelingPanel extends JPanel {
         refreshContextLabel();
         createNewTopicTab(); // 默认初始化第一个话题 Tab
 
+        syncBtn.addActionListener(e -> syncTargetNamespaceFromSelection());
         settingsBtn.addActionListener(e -> openSettingsDialog());
         generateBtn.addActionListener(e -> triggerGenerationWithSelfHealing());
         applyBtn.addActionListener(e -> applySelectedSysmlToModel());
@@ -144,18 +155,44 @@ public class AiModelingPanel extends JPanel {
     }
 
     // -------------------------------------------------------------
-    // 第 1 步：上下文与可用符号提取
+    // 第 1 步：主动同步选中节点 + 上下文与可用符号提取
     // -------------------------------------------------------------
+
+    public void syncTargetNamespaceFromSelection() {
+        try {
+            Browser browser = Application.getInstance().getMainFrame().getBrowser();
+            if (browser == null) return;
+            BrowserTabTree activeTree = browser.getActiveTree();
+            if (activeTree == null) return;
+
+            Node[] nodes = activeTree.getSelectedNodes();
+            if (nodes == null || nodes.length == 0) return;
+
+            Node selectedNode = nodes[0];
+            Object userObject = selectedNode.getUserObject();
+
+            if (userObject instanceof Namespace) {
+                setTargetNamespace((Namespace) userObject);
+            } else if (userObject instanceof Element) {
+                Element ownerNs = Elements.findOwner((Element) userObject, e -> e instanceof Namespace);
+                if (ownerNs instanceof Namespace) {
+                    setTargetNamespace((Namespace) ownerNs);
+                }
+            }
+        } catch (Exception ignored) {
+        }
+    }
 
     public void setTargetNamespace(@CheckForNull Namespace namespace) {
         if (namespace == null) return;
         this.targetNamespace = namespace;
 
         String rawName = namespace.getName();
-        if (rawName == null || rawName.isBlank() || rawName.contains("/")) {
-            rawName = "Model";
+        if (rawName == null || rawName.isBlank()) {
+            this.targetNamespaceName = "RootNamespace";
+        } else {
+            this.targetNamespaceName = rawName.replaceAll("[\\r\\n]", " ").trim();
         }
-        this.targetNamespaceName = rawName.replaceAll("[^a-zA-Z0-9_]", "_");
 
         try {
             this.currentContextText = SysMLTextualNotationUtils.exportTextual(namespace);
@@ -192,6 +229,9 @@ public class AiModelingPanel extends JPanel {
             return;
         }
 
+        // 生成前先同步模型树当前选中的目标包
+        syncTargetNamespaceFromSelection();
+
         TopicTabPanel activeTab = getCurrentTopicTab();
         // 先抓取本话题下此前已完成的历史轮次，作为多轮上下文
         List<GenerationRoundPanel> priorRounds = activeTab.getCompletedRoundsSnapshot();
@@ -204,7 +244,7 @@ public class AiModelingPanel extends JPanel {
 
         CompletableFuture.runAsync(() -> {
             try {
-                String targetPkg = this.targetNamespaceName.isEmpty() ? "MyPackage" : this.targetNamespaceName;
+                String targetPkg = this.targetNamespaceName.isEmpty() ? "RootNamespace" : this.targetNamespaceName;
                 String kbPath = prefs.get(PREF_KB_DIR, "");
 
                 List<String> loadedKbFiles = new ArrayList<>();
@@ -352,7 +392,7 @@ public class AiModelingPanel extends JPanel {
     }
 
     // -------------------------------------------------------------
-    // 事务写回当前话题 Tab 中勾选的轮次文本
+    // 方式 B：打开并更新目标包的 Textual Editor 内容（增量覆盖）
     // -------------------------------------------------------------
 
     private void applySelectedSysmlToModel() {
@@ -362,11 +402,18 @@ public class AiModelingPanel extends JPanel {
             return;
         }
 
+        // 更新前再次同步当前选中的目标包
+        syncTargetNamespaceFromSelection();
+        if (this.targetNamespace == null) {
+            JOptionPane.showMessageDialog(this, "请先在模型树（Containment）中选中目标包或命名空间！", "提示", JOptionPane.WARNING_MESSAGE);
+            return;
+        }
+
         TopicTabPanel activeTab = getCurrentTopicTab();
         List<String> selectedCodes = activeTab.getSelectedCodes();
 
         if (selectedCodes.isEmpty()) {
-            JOptionPane.showMessageDialog(this, "请在当前话题页中至少勾选一轮需要写回模型的文本！", "提示", JOptionPane.WARNING_MESSAGE);
+            JOptionPane.showMessageDialog(this, "请在当前话题页中至少勾选一轮需要写回的文本！", "提示", JOptionPane.WARNING_MESSAGE);
             return;
         }
 
@@ -375,21 +422,41 @@ public class AiModelingPanel extends JPanel {
             merged.append(code).append("\n\n");
         }
 
-        final String textToImport = sanitizeSysMLText(merged.toString());
+        final String bodyText = sanitizeSysMLText(merged.toString());
+
+        // 若目标为具名包，包裹外层 package 声明以完整替换 Textual Editor 内容
+        final String fullEditorText;
+        if (!"RootNamespace".equals(this.targetNamespaceName) && !this.targetNamespaceName.isBlank()) {
+            String pkgIdentifier = this.targetNamespaceName.matches("[a-zA-Z_][a-zA-Z0-9_]*")
+                    ? this.targetNamespaceName
+                    : "'" + this.targetNamespaceName.replace("'", "\\'") + "'";
+            fullEditorText = "package " + pkgIdentifier + " {\n" + bodyText + "\n}";
+        } else {
+            fullEditorText = bodyText;
+        }
 
         try {
-            SessionManager.getInstance().executeInsideSession(
-                    project,
-                    "AI Import SysML v2 (Selected " + selectedCodes.size() + " Rounds)",
-                    () -> SysMLTextualNotationUtils.importTextual(project, textToImport)
-            );
-            // 写回成功后刷新当前 Namespace 上下文
-            if (this.targetNamespace != null) {
-                setTargetNamespace(this.targetNamespace);
+            // 1. 打开目标元素的 Textual Editor
+            SysMLTextualNotationUtils.openTextualEditor(this.targetNamespace);
+
+            // 2. 检查编辑器是否已激活就绪
+            String currentContent = SysMLTextualNotationUtils.getEditorContent(this.targetNamespace);
+            if (currentContent == null) {
+                JOptionPane.showMessageDialog(this,
+                        "已为您打开 [" + this.targetNamespaceName + "] 的 Textual Editor，但编辑器内容尚未就绪。\n"
+                                + "请待编辑器窗口显示后，再次点击“更新到 Textual Editor”。",
+                        "请重试", JOptionPane.INFORMATION_MESSAGE);
+                return;
             }
-            JOptionPane.showMessageDialog(this, "已成功将当前话题勾选的 " + selectedCodes.size() + " 轮模型文本写回当前包（支持 Ctrl+Z 撤销）。");
+
+            // 3. 覆盖更新编辑器内容（注：需在编辑器中保存/应用才会持久化到模型）
+            SysMLTextualNotationUtils.setEditorContent(this.targetNamespace, fullEditorText);
+
+            JOptionPane.showMessageDialog(this,
+                    "已将勾选内容更新至 [" + this.targetNamespaceName + "] 的 Textual Editor。\n"
+                            + "请在编辑器中确认语法高亮无误后点击保存/应用以持久化到模型。");
         } catch (Exception ex) {
-            Application.getInstance().getGUILog().showError("最终写回失败：" + ex.getMessage());
+            Application.getInstance().getGUILog().showError("更新 Textual Editor 失败：" + ex.getMessage());
         }
     }
 
@@ -448,7 +515,6 @@ public class AiModelingPanel extends JPanel {
                     int currentWidth = outerScrollPane.getViewport().getWidth();
                     if (currentWidth > 0 && currentWidth != lastWidth) {
                         lastWidth = currentWidth;
-                        // 宽度变化后，异步触发一次重排，按新宽度重新计算每轮代码的折行高度
                         SwingUtilities.invokeLater(() -> refreshLayout());
                     }
                 }
@@ -469,7 +535,6 @@ public class AiModelingPanel extends JPanel {
             if (rounds.isEmpty()) {
                 roundsContainer.removeAll();
             } else {
-                // 发起新一轮时，自动折叠前面已完成的旧轮次以保持界面清爽
                 for (GenerationRoundPanel old : rounds) {
                     old.setExpanded(false);
                 }
@@ -544,7 +609,6 @@ public class AiModelingPanel extends JPanel {
             setBorder(BorderFactory.createLineBorder(new Color(205, 212, 220), 1, true));
             setBackground(Color.WHITE);
 
-            // 头部栏：清晰区分每一轮
             JPanel headerBar = new JPanel(new BorderLayout(6, 0));
             headerBar.setBackground(new Color(240, 244, 248));
             headerBar.setBorder(BorderFactory.createCompoundBorder(
@@ -571,7 +635,6 @@ public class AiModelingPanel extends JPanel {
 
             statusLabel.setText("<html><font color='#0066cc'>生成中...</font></html>");
 
-            // 改为 BorderLayout，防止侧边栏变窄时把右侧按钮挤掉
             JPanel leftHeader = new JPanel(new BorderLayout(5, 0));
             leftHeader.setOpaque(false);
             leftHeader.add(toggleBtn, BorderLayout.WEST);
@@ -606,7 +669,6 @@ public class AiModelingPanel extends JPanel {
             headerBar.add(rightHeader, BorderLayout.EAST);
             add(headerBar, BorderLayout.NORTH);
 
-            // 代码展示区：开启自动折行，高度随实际折行后的行数自适应
             codeArea.setFont(new Font(Font.MONOSPACED, Font.PLAIN, 13));
             codeArea.setLineWrap(true);
             codeArea.setWrapStyleWord(true);
@@ -619,7 +681,6 @@ public class AiModelingPanel extends JPanel {
                 public Dimension getPreferredSize() {
                     Dimension areaPref = codeArea.getPreferredSize();
                     int h = Math.max(48, areaPref.height + 22);
-                    // 宽度给小基准值，由外层 ScrollablePanel 锁定视口宽度，避免反向撑宽卡片
                     return new Dimension(100, h);
                 }
             };
@@ -888,8 +949,9 @@ public class AiModelingPanel extends JPanel {
         StringBuilder msgJson = new StringBuilder("[");
         for (int i = 0; i < messages.size(); i++) {
             if (i > 0) msgJson.append(",");
-            String role = messages.get(i)[0];
-            String content = messages.get(i)[1];
+            String[] msg = messages.get(i);
+            String role = msg[0];
+            String content = msg[1];
             msgJson.append("{\"role\":\"").append(escapeJson(role)).append("\",")
                     .append("\"content\":\"").append(escapeJson(content)).append("\"}");
         }
@@ -1105,7 +1167,7 @@ public class AiModelingPanel extends JPanel {
 
         @Override
         public boolean getScrollableTracksViewportWidth() {
-            return true; // 强制容器宽度始终等于显示框可视宽度
+            return true;
         }
 
         @Override

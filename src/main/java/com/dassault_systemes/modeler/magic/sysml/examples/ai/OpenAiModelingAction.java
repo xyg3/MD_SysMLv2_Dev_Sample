@@ -19,7 +19,7 @@ public class OpenAiModelingAction extends DefaultBrowserAction {
     private final AiModelingPanel aiPanel;
 
     public OpenAiModelingAction(AiModelingPanel aiPanel) {
-        super("AI_SYSML_V2_MODELING", "AI SysML v2 建模助手...", null, null);
+        super("AI_SYSML_V2_MODELING", "AI建模助手(SysMLv2)", null, null);
         this.aiPanel = aiPanel;
     }
 
@@ -50,7 +50,7 @@ public class OpenAiModelingAction extends DefaultBrowserAction {
         // 如果尚未注册，则动态进行初始化挂载
         if (frame == null) {
             frame = new DockableFrame(AI_FRAME_KEY);
-            frame.setTitle("AI SysML v2 建模助手");
+            frame.setTitle("AI建模助手(SysMLv2)");
             frame.setTabTitle("AI 建模");
             frame.getContentPane().add(aiPanel);
 
