@@ -81,8 +81,8 @@ public class OpenAiModelingAction extends DefaultBrowserAction {
         Tree tree = getTree();
         if (tree != null) {
             Node selectedNode = tree.getSelectedNode();
-            if (selectedNode != null && selectedNode.getUserObject() instanceof Namespace) {
-                return (Namespace) selectedNode.getUserObject();
+            if (selectedNode != null) {
+                return AiModelingPanel.resolveEnclosingPackageOrRoot(selectedNode.getUserObject());
             }
         }
         return null;

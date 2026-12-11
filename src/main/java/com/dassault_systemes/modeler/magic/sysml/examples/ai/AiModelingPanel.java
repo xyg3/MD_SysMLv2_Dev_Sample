@@ -3,20 +3,26 @@ package com.dassault_systemes.modeler.magic.sysml.examples.ai;
 import com.dassault_systemes.modeler.kerml.model.Elements;
 import com.dassault_systemes.modeler.kerml.model.kerml.Element;
 import com.dassault_systemes.modeler.kerml.model.kerml.Namespace;
+import com.dassault_systemes.modeler.kerml.model.kerml.Package;
 import com.dassault_systemes.modeler.magic.sysml.textual.texteditor.ui.SysMLTextualNotationUtils;
 import com.nomagic.magicdraw.core.Application;
 import com.nomagic.magicdraw.core.Project;
 import com.nomagic.magicdraw.openapi.uml.SessionManager;
 import com.nomagic.magicdraw.ui.browser.Browser;
 import com.nomagic.magicdraw.ui.browser.BrowserTabTree;
+import com.nomagic.magicdraw.ui.browser.ContainmentTree;
 import com.nomagic.magicdraw.ui.browser.Node;
 
 import javax.annotation.CheckForNull;
 import javax.swing.*;
 import java.awt.*;
 import java.io.File;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Queue;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 
 public class AiModelingPanel extends JPanel {
@@ -140,6 +146,132 @@ public class AiModelingPanel extends JPanel {
     // 第 1 步：主动同步选中节点 + 上下文与可用符号提取
     // -------------------------------------------------------------
 
+    /**
+     * 将任意模型树节点对象解析为可承载 Textual Editor 的目标 Package（若无外层 Package 则回退到最顶层 Namespace）。
+     * 避免在 KerML 元模型中将 PartDefinition / PartUsage / Requirement 等子元素误当作目标 Namespace。
+     */
+    @CheckForNull
+    public static Namespace resolveEnclosingPackageOrRoot(@CheckForNull Object userObject) {
+        if (userObject instanceof Package) {
+            return (Namespace) userObject;
+        }
+        if (userObject instanceof Element) {
+            Element el = (Element) userObject;
+            Element ownerPkg = Elements.findOwner(el, e -> e instanceof Package);
+            if (ownerPkg instanceof Namespace) {
+                return (Namespace) ownerPkg;
+            }
+            // 若直接位于无名根 Namespace 下，向上追溯至最顶层 Namespace
+            Namespace topNs = (el instanceof Namespace) ? (Namespace) el : null;
+            Element cursor = el.getOwner();
+            while (cursor != null) {
+                if (cursor instanceof Package) {
+                    return (Namespace) cursor;
+                }
+                if (cursor instanceof Namespace) {
+                    topNs = (Namespace) cursor;
+                }
+                cursor = cursor.getOwner();
+            }
+            return topNs;
+        }
+        return null;
+    }
+
+    /**
+     * 检查目标 Namespace 是否仍然存活于当前 Project（防止 Textual Editor 同步/保存后持有落入 FreeObjectStore 的失效引用）
+     */
+    private static boolean isNamespaceAlive(@CheckForNull Namespace ns, @CheckForNull Project project) {
+        if (ns == null || project == null) return false;
+        try {
+            if (ns.eIsProxy()) return false;
+            if (ns.eResource() == null) return false;
+            Project ownerProject = Project.getProject(ns);
+            return ownerProject == project;
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    /**
+     * 确保 this.targetNamespace 为当前 Project 下的存活有效对象；
+     * 若因保存/同步已游离失效（FreeObjectStore），则自动按包名从 Containment 树重新定位最新对象。
+     */
+    @CheckForNull
+    private Namespace ensureLiveTargetNamespace(Project project) {
+        if (isNamespaceAlive(this.targetNamespace, project)) {
+            return this.targetNamespace;
+        }
+
+        try {
+            Browser browser = Application.getInstance().getMainFrame().getBrowser();
+            if (browser == null) return null;
+            ContainmentTree tree = browser.getContainmentTree();
+            if (tree == null || tree.getRootNode() == null) return null;
+
+            String expectedName = this.targetNamespaceName;
+            Namespace firstLivePkg = null;
+            Namespace firstLiveRootNs = null;
+
+            Queue<Node> queue = new ArrayDeque<>();
+            Queue<Integer> depths = new ArrayDeque<>();
+            queue.add(tree.getRootNode());
+            depths.add(0);
+
+            while (!queue.isEmpty()) {
+                Node node = queue.poll();
+                int depth = depths.poll();
+                if (node == null) continue;
+
+                Object obj = node.getUserObject();
+                if (obj instanceof Namespace && isNamespaceAlive((Namespace) obj, project)) {
+                    Namespace ns = (Namespace) obj;
+                    if (ns instanceof Package) {
+                        if (firstLivePkg == null) firstLivePkg = ns;
+                        if (expectedName != null && !expectedName.isBlank() && expectedName.equals(ns.getName())) {
+                            setTargetNamespace(ns);
+                            return this.targetNamespace;
+                        }
+                    } else if (firstLiveRootNs == null) {
+                        firstLiveRootNs = ns;
+                    }
+                }
+
+                if (depth < 4) {
+                    int count = node.getChildCount();
+                    for (int i = 0; i < count; i++) {
+                        Object child = node.getChildAt(i);
+                        if (child instanceof Node) {
+                            queue.add((Node) child);
+                            depths.add(depth + 1);
+                        }
+                    }
+                }
+            }
+
+            Namespace fallback = firstLivePkg != null ? firstLivePkg : firstLiveRootNs;
+            if (fallback != null) {
+                setTargetNamespace(fallback);
+                return this.targetNamespace;
+            }
+        } catch (Throwable ignored) {
+        }
+        return null;
+    }
+
+    /**
+     * 将包内代码按当前目标包名包装为与 Textual Editor 完全一致的完整文本格式
+     */
+    private String wrapForTargetPackage(String bodyText) {
+        if (!"RootNamespace".equals(this.targetNamespaceName) && !this.targetNamespaceName.isBlank()) {
+            String pkgIdentifier = this.targetNamespaceName.matches("[a-zA-Z_][a-zA-Z0-9_]*")
+                    ? this.targetNamespaceName
+                    : "'" + this.targetNamespaceName.replace("'", "\\'") + "'";
+            return "package " + pkgIdentifier + " {\n" + bodyText + "\n}";
+        }
+        return bodyText;
+    }
+
     public void syncTargetNamespaceFromSelection() {
         try {
             Browser browser = Application.getInstance().getMainFrame().getBrowser();
@@ -151,15 +283,9 @@ public class AiModelingPanel extends JPanel {
             if (nodes == null || nodes.length == 0) return;
 
             Node selectedNode = nodes[0];
-            Object userObject = selectedNode.getUserObject();
-
-            if (userObject instanceof Namespace) {
-                setTargetNamespace((Namespace) userObject);
-            } else if (userObject instanceof Element) {
-                Element ownerNs = Elements.findOwner((Element) userObject, e -> e instanceof Namespace);
-                if (ownerNs instanceof Namespace) {
-                    setTargetNamespace((Namespace) ownerNs);
-                }
+            Namespace resolved = resolveEnclosingPackageOrRoot(selectedNode.getUserObject());
+            if (resolved != null) {
+                setTargetNamespace(resolved);
             }
         } catch (Exception ignored) {
         }
@@ -167,9 +293,10 @@ public class AiModelingPanel extends JPanel {
 
     public void setTargetNamespace(@CheckForNull Namespace namespace) {
         if (namespace == null) return;
-        this.targetNamespace = namespace;
+        Namespace resolved = resolveEnclosingPackageOrRoot(namespace);
+        this.targetNamespace = resolved != null ? resolved : namespace;
 
-        String rawName = namespace.getName();
+        String rawName = this.targetNamespace.getName();
         if (rawName == null || rawName.isBlank()) {
             this.targetNamespaceName = "RootNamespace";
         } else {
@@ -177,7 +304,7 @@ public class AiModelingPanel extends JPanel {
         }
 
         try {
-            this.currentContextText = SysMLTextualNotationUtils.exportTextual(namespace);
+            this.currentContextText = SysMLTextualNotationUtils.exportTextual(this.targetNamespace);
         } catch (Exception ex) {
             this.currentContextText = "";
         }
@@ -185,8 +312,8 @@ public class AiModelingPanel extends JPanel {
 
         existingSymbols.clear();
         try {
-            if (namespace.getOwnedElement() != null) {
-                for (Element el : namespace.getOwnedElement()) {
+            if (this.targetNamespace.getOwnedElement() != null) {
+                for (Element el : this.targetNamespace.getOwnedElement()) {
                     if (el.getName() != null && !el.getName().isBlank()) {
                         existingSymbols.add(el.eClass().getName() + " " + el.getName());
                     }
@@ -212,6 +339,7 @@ public class AiModelingPanel extends JPanel {
         }
 
         syncTargetNamespaceFromSelection();
+        ensureLiveTargetNamespace(project);
 
         TopicTabPanel activeTab = getCurrentTopicTab();
         List<GenerationRoundPanel> priorRounds = activeTab.getCompletedRoundsSnapshot();
@@ -226,13 +354,19 @@ public class AiModelingPanel extends JPanel {
             try {
                 String targetPkg = this.targetNamespaceName.isEmpty() ? "RootNamespace" : this.targetNamespaceName;
                 String kbPath = settingsManager.getKbDir();
+                int kbCharBudget = settingsManager.getKbCharBudget();
 
-                List<String> loadedKbFiles = new ArrayList<>();
-                String groundingKnowledge = groundingEngine.assembleGroundingKnowledge(kbPath, userPrompt, loadedKbFiles);
+                // 1. 基于本话题已读知识库集合，只增量检索本轮尚未读过的新文件
+                Set<String> alreadyLearnedKb = activeTab.getLearnedKbFilesSnapshot();
+                List<String> newlyLoadedKbFiles = new ArrayList<>();
+                String incrementalKb = groundingEngine.assembleIncrementalKnowledge(
+                        kbPath, userPrompt, alreadyLearnedKb, kbCharBudget, newlyLoadedKbFiles
+                );
 
-                String systemPrompt = "你是 CATIA Magic 2026R2 的 SysML v2 资深系统架构师。\n"
+                // 2. 话题内固定 System Prompt，确保前序消息前缀一字不变（最大化命中 DeepSeek Context Caching）
+                String defaultSystemPrompt = "你是 CATIA Magic 2026R2 的 SysML v2 资深系统架构师。\n"
                         + "【严格封闭知识原则 (Strict Grounding)】：\n"
-                        + "1. 你的思考与生成必须【完全限定】在下面提供的【本地知识库参考资料】与【当前项目已有模型】之内，严禁超纲臆造不存在的语法或未解析类型。\n"
+                        + "1. 你的思考与生成必须【完全限定】在本次会话已提供的【本地知识库参考资料】与【当前项目已有模型】之内，严禁超纲臆造不存在的语法或未解析类型。\n"
                         + "2. 【必须包含关系建模】：参考知识库范例，严禁只输出孤立部件，必须产出完整的系统拓扑网络：\n"
                         + "   - 必须通过 port 与 connect 建立子部件之间的端口拓扑连接（如 connect p1.out to p2.in;）；\n"
                         + "   - 必须通过 satisfy 语句建立需求对具体部件的追溯实现；\n"
@@ -241,40 +375,76 @@ public class AiModelingPanel extends JPanel {
                         + "   - 必须在顶部显式声明引入标量库：private import ScalarValues::*;\n"
                         + "   - 标量属性（attribute）严格限制使用 ScalarValues 中的基础类型（Real, Integer, Boolean, String）；\n"
                         + "   - 当在 part usage 中引用某个 part def 时，已自动继承所有属性，严禁在其大括号内重复声明已有属性；\n"
-                        + "   - 如果存在前几轮对话历史，请基于前几轮已生成的 SysML v2 代码进行增量补充或修改，并输出本轮完整可编译的包内代码；\n"
+                        + "   - 状态机（state）的初始入口迁移必须写作 entry; then <初始状态>;（entry 后必须有分号），严禁省略分号写作 entry then <初始状态>;；\n"
+                        + "   - 如果存在前几轮对话历史，请基于前几轮已学习的知识库规范与已生成的 SysML v2 代码进行增量补充或修改，并输出本轮完整可编译的包内代码；\n"
                         + "   - 严禁输出任何中文说明文字或 ```sysml 标记。";
+                String systemPrompt = activeTab.getOrInitSystemPrompt(defaultSystemPrompt);
 
                 List<String[]> messages = new ArrayList<>();
                 messages.add(new String[]{"system", systemPrompt});
 
-                String baseContext = groundingKnowledge + "\n"
-                        + (!existingSymbols.isEmpty() ? "【当前包已存在的元素与类型】：\n" + String.join(", ", existingSymbols) + "\n\n" : "")
-                        + (!currentContextText.isEmpty() ? "【当前包已有 SysML v2 代码】：\n" + currentContextText + "\n\n" : "");
-
-                if (priorRounds.isEmpty()) {
-                    messages.add(new String[]{"user", baseContext + "【本次架构建模需求】：\n" + userPrompt});
-                } else {
-                    GenerationRoundPanel first = priorRounds.get(0);
-                    messages.add(new String[]{"user", baseContext + "【第 1 轮架构建模需求】：\n" + first.getUserPrompt()});
-                    messages.add(new String[]{"assistant", first.getCode()});
-
-                    for (int i = 1; i < priorRounds.size(); i++) {
-                        GenerationRoundPanel r = priorRounds.get(i);
-                        messages.add(new String[]{"user", "【第 " + r.getRoundNumber() + " 轮架构建模需求】：\n" + r.getUserPrompt()});
-                        messages.add(new String[]{"assistant", r.getCode()});
+                // 3. 原样回放本话题前序已完成轮次，绝不修改历史消息，保护前缀缓存
+                for (GenerationRoundPanel r : priorRounds) {
+                    String histUserMsg = r.getSentUserMessage();
+                    if (histUserMsg.isEmpty()) {
+                        histUserMsg = "【第 " + r.getRoundNumber() + " 轮架构建模需求】：\n" + r.getUserPrompt();
                     }
-
-                    messages.add(new String[]{"user", "【第 " + currentRound.getRoundNumber() + " 轮增量/修改需求】：\n" + userPrompt});
+                    messages.add(new String[]{"user", histUserMsg});
+                    messages.add(new String[]{"assistant", r.getCode()});
                 }
 
-                currentRound.setDebugInfo(userPrompt, targetPkg, systemPrompt, priorRounds.size(), loadedKbFiles);
+                // 4. 构造本轮增量 user 消息（仅附带本轮新增知识库 + 变更后的模型上下文 + 本轮需求）
+                String contextSignature = targetPkg + "#" + currentContextText.hashCode() + "#" + existingSymbols.hashCode();
+                boolean includeModelContext = priorRounds.isEmpty() || activeTab.hasContextChanged(contextSignature);
+
+                StringBuilder currentUserMsgBuilder = new StringBuilder();
+                if (!incrementalKb.isEmpty()) {
+                    currentUserMsgBuilder.append(incrementalKb).append("\n");
+                }
+                if (includeModelContext) {
+                    if (!existingSymbols.isEmpty()) {
+                        currentUserMsgBuilder.append("【当前包(").append(targetPkg).append(")已存在的元素与类型】：\n")
+                                .append(String.join(", ", existingSymbols)).append("\n\n");
+                    }
+                    if (!currentContextText.isEmpty()) {
+                        currentUserMsgBuilder.append("【当前包(").append(targetPkg).append(")已有 SysML v2 代码】：\n")
+                                .append(currentContextText).append("\n\n");
+                    }
+                }
+                if (priorRounds.isEmpty()) {
+                    currentUserMsgBuilder.append("【第 1 轮架构建模需求】：\n").append(userPrompt);
+                } else {
+                    currentUserMsgBuilder.append("【第 ").append(currentRound.getRoundNumber())
+                            .append(" 轮增量/修改需求】：\n").append(userPrompt);
+                }
+
+                String currentUserMessage = currentUserMsgBuilder.toString();
+                currentRound.setSentUserMessage(currentUserMessage);
+                messages.add(new String[]{"user", currentUserMessage});
+
+                // 预览阶段先写入本轮调试信息
+                List<String> previewTotalLearned = new ArrayList<>(alreadyLearnedKb);
+                for (String f : newlyLoadedKbFiles) {
+                    if (!previewTotalLearned.contains(f)) previewTotalLearned.add(f);
+                }
+                currentRound.setDebugInfo(userPrompt, targetPkg, systemPrompt, priorRounds.size(),
+                        newlyLoadedKbFiles, previewTotalLearned, null);
 
                 String apiUrl = settingsManager.getApiUrl();
                 String apiKey = settingsManager.getApiKey();
                 String modelName = settingsManager.getModelName();
 
-                String candidateSysml = llmClient.chat(apiUrl, apiKey, modelName, messages);
+                LlmClient.ChatResult chatResult = llmClient.chatWithUsage(apiUrl, apiKey, modelName, messages);
+                String candidateSysml = chatResult.content;
                 String lastError = null;
+
+                // 请求成功返回后，正式记录本轮已学习的知识库文件与上下文签名
+                activeTab.recordLearnedKbFiles(newlyLoadedKbFiles);
+                if (includeModelContext) {
+                    activeTab.updateContextSignature(contextSignature);
+                }
+
+                List<String> allNewlyLoadedThisRound = new ArrayList<>(newlyLoadedKbFiles);
 
                 for (int attempt = 0; attempt <= MAX_SELF_HEALING_RETRIES; attempt++) {
                     final String toValidate = sanitizeSysMLText(candidateSysml);
@@ -285,11 +455,15 @@ public class AiModelingPanel extends JPanel {
                         activeTab.refreshLayout();
                     });
 
-                    lastError = dryRunValidate(project, toValidate);
+                    lastError = dryRunValidate(project, wrapForTargetPackage(toValidate));
 
                     if (lastError == null) {
                         final String finalCode = toValidate;
+                        final LlmClient.ChatResult finalUsage = chatResult;
+                        final List<String> finalTotalLearned = activeTab.getLearnedKbFilesListSnapshot();
                         SwingUtilities.invokeLater(() -> {
+                            currentRound.setDebugInfo(userPrompt, targetPkg, systemPrompt, priorRounds.size(),
+                                    allNewlyLoadedThisRound, finalTotalLearned, finalUsage);
                             currentRound.markSuccess(finalCode);
                             activeTab.selectOnlyThisRoundForApply(currentRound);
                             activeTab.refreshLayout();
@@ -304,13 +478,35 @@ public class AiModelingPanel extends JPanel {
                             currentRound.updateContent("// ⚠️ 发现语法错误: " + err + "\n// 正在自动触发 AI 自愈修复 (第 " + step + " 次)...");
                             activeTab.refreshLayout();
                         });
-                        candidateSysml = llmClient.heal(apiUrl, apiKey, modelName, groundingKnowledge, toValidate, lastError);
+
+                        // 自愈阶段结合报错定向补读未读知识库，并保留原 messages 前缀最大化命中缓存
+                        Set<String> learnedSoFar = new LinkedHashSet<>(activeTab.getLearnedKbFilesSnapshot());
+                        List<String> healingKbFiles = new ArrayList<>();
+                        String healingSupplement = groundingEngine.assembleHealingSupplement(
+                                kbPath, lastError, learnedSoFar, SysmlGroundingEngine.DEFAULT_HEALING_CHAR_BUDGET, healingKbFiles
+                        );
+
+                        chatResult = llmClient.healWithHistory(
+                                apiUrl, apiKey, modelName, messages, toValidate, lastError, healingSupplement
+                        );
+                        candidateSysml = chatResult.content;
+
+                        // 自愈补读的文件仅作用于本次修复（未写入固化历史前缀），不计入话题持久化已读集合，避免后续轮次误判已学
+                        if (!healingKbFiles.isEmpty()) {
+                            for (String hf : healingKbFiles) {
+                                allNewlyLoadedThisRound.add(hf + " (自愈补读)");
+                            }
+                        }
                     }
                 }
 
                 final String finalFailedCode = sanitizeSysMLText(candidateSysml);
                 final String finalErrorMsg = lastError;
+                final LlmClient.ChatResult finalUsage = chatResult;
+                final List<String> finalTotalLearned = activeTab.getLearnedKbFilesListSnapshot();
                 SwingUtilities.invokeLater(() -> {
+                    currentRound.setDebugInfo(userPrompt, targetPkg, systemPrompt, priorRounds.size(),
+                            allNewlyLoadedThisRound, finalTotalLearned, finalUsage);
                     currentRound.markFailed(finalFailedCode, finalErrorMsg);
                     activeTab.refreshLayout();
                     enableActionButtons();
@@ -371,7 +567,8 @@ public class AiModelingPanel extends JPanel {
         }
 
         syncTargetNamespaceFromSelection();
-        if (this.targetNamespace == null) {
+        final Namespace targetNs = ensureLiveTargetNamespace(project);
+        if (targetNs == null) {
             JOptionPane.showMessageDialog(this, "请先在模型树（Containment）中选中目标包或命名空间！", "提示", JOptionPane.WARNING_MESSAGE);
             return;
         }
@@ -390,35 +587,55 @@ public class AiModelingPanel extends JPanel {
         }
 
         final String bodyText = sanitizeSysMLText(merged.toString());
-
-        final String fullEditorText;
-        if (!"RootNamespace".equals(this.targetNamespaceName) && !this.targetNamespaceName.isBlank()) {
-            String pkgIdentifier = this.targetNamespaceName.matches("[a-zA-Z_][a-zA-Z0-9_]*")
-                    ? this.targetNamespaceName
-                    : "'" + this.targetNamespaceName.replace("'", "\\'") + "'";
-            fullEditorText = "package " + pkgIdentifier + " {\n" + bodyText + "\n}";
-        } else {
-            fullEditorText = bodyText;
-        }
+        final String fullEditorText = wrapForTargetPackage(bodyText);
+        final String targetName = this.targetNamespaceName;
 
         try {
-            SysMLTextualNotationUtils.openTextualEditor(this.targetNamespace);
-
-            String currentContent = SysMLTextualNotationUtils.getEditorContent(this.targetNamespace);
-            if (currentContent == null) {
+            // 1. 若目标包的 Textual Editor 已打开，直接写入，避免重复触发打开导致短暂未就绪
+            String existingContent = SysMLTextualNotationUtils.getEditorContent(targetNs);
+            if (existingContent != null) {
+                SysMLTextualNotationUtils.setEditorContent(targetNs, fullEditorText);
                 JOptionPane.showMessageDialog(this,
-                        "已为您打开 [" + this.targetNamespaceName + "] 的 Textual Editor，但编辑器内容尚未就绪。\n"
-                                + "请待编辑器窗口显示后，再次点击“更新到 Textual Editor”。",
-                        "请重试", JOptionPane.INFORMATION_MESSAGE);
+                        "已将勾选内容更新至 [" + targetName + "] 的 Textual Editor。\n"
+                                + "请在编辑器中确认语法高亮无误后点击保存/应用以持久化到模型。");
                 return;
             }
 
-            SysMLTextualNotationUtils.setEditorContent(this.targetNamespace, fullEditorText);
+            // 2. 若尚未打开，则打开编辑器并异步轮询等待其挂载就绪（最多等待约 2.5 秒），就绪后自动写回
+            SysMLTextualNotationUtils.openTextualEditor(targetNs);
+            applyBtn.setEnabled(false);
 
-            JOptionPane.showMessageDialog(this,
-                    "已将勾选内容更新至 [" + this.targetNamespaceName + "] 的 Textual Editor。\n"
-                            + "请在编辑器中确认语法高亮无误后点击保存/应用以持久化到模型。");
+            final int[] retries = {0};
+            Timer waitTimer = new Timer(250, null);
+            waitTimer.addActionListener(evt -> {
+                retries[0]++;
+                try {
+                    String readyContent = SysMLTextualNotationUtils.getEditorContent(targetNs);
+                    if (readyContent != null) {
+                        waitTimer.stop();
+                        applyBtn.setEnabled(true);
+                        SysMLTextualNotationUtils.setEditorContent(targetNs, fullEditorText);
+                        JOptionPane.showMessageDialog(AiModelingPanel.this,
+                                "已将勾选内容更新至 [" + targetName + "] 的 Textual Editor。\n"
+                                        + "请在编辑器中确认语法高亮无误后点击保存/应用以持久化到模型。");
+                    } else if (retries[0] >= 10) {
+                        waitTimer.stop();
+                        applyBtn.setEnabled(true);
+                        JOptionPane.showMessageDialog(AiModelingPanel.this,
+                                "已为您打开 [" + targetName + "] 的 Textual Editor，但编辑器内容仍未就绪。\n"
+                                        + "请待编辑器窗口完全显示后，再次点击“更新到 Textual Editor”。",
+                                "请重试", JOptionPane.INFORMATION_MESSAGE);
+                    }
+                } catch (Exception ex) {
+                    waitTimer.stop();
+                    applyBtn.setEnabled(true);
+                    Application.getInstance().getGUILog().showError("更新 Textual Editor 失败：" + ex.getMessage());
+                }
+            });
+            waitTimer.setInitialDelay(200);
+            waitTimer.start();
         } catch (Exception ex) {
+            applyBtn.setEnabled(true);
             Application.getInstance().getGUILog().showError("更新 Textual Editor 失败：" + ex.getMessage());
         }
     }
@@ -426,12 +643,29 @@ public class AiModelingPanel extends JPanel {
     private String sanitizeSysMLText(String code) {
         String clean = LlmClient.stripMarkdownFences(code).trim();
         clean = clean.replaceAll("(?m)^\\s*//.*$", "").trim();
+        // 自动修正 SysML v2 状态机常见语法漏分号错误：entry then <state>; -> entry; then <state>;
+        clean = clean.replaceAll("(\\bentry)\\s+(then\\b)", "$1; $2");
 
+        // 仅当整个文本被单个最外层 package { ... } 完整包裹时才剥离外层大括号，避免误拆多个并列子包
         if (clean.startsWith("package ")) {
             int firstBrace = clean.indexOf('{');
-            int lastBrace = clean.lastIndexOf('}');
-            if (firstBrace != -1 && lastBrace != -1 && lastBrace > firstBrace) {
-                clean = clean.substring(firstBrace + 1, lastBrace).trim();
+            if (firstBrace != -1) {
+                int depth = 0;
+                int matchingClose = -1;
+                for (int i = firstBrace; i < clean.length(); i++) {
+                    char c = clean.charAt(i);
+                    if (c == '{') depth++;
+                    else if (c == '}') {
+                        depth--;
+                        if (depth == 0) {
+                            matchingClose = i;
+                            break;
+                        }
+                    }
+                }
+                if (matchingClose == clean.length() - 1) {
+                    clean = clean.substring(firstBrace + 1, matchingClose).trim();
+                }
             }
         }
         return clean;

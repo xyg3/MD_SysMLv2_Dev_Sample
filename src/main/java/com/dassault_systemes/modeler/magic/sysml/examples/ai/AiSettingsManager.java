@@ -15,6 +15,7 @@ public class AiSettingsManager {
     private static final String PREF_MODEL_NAME = "ai_llm_model_name";
     private static final String PREF_MAX_HISTORY = "ai_llm_max_history";
     private static final String PREF_KB_DIR = "ai_llm_kb_dir";
+    private static final String PREF_KB_CHAR_BUDGET = "ai_llm_kb_char_budget";
 
     private final Preferences prefs = Preferences.userNodeForPackage(AiModelingPanel.class);
 
@@ -44,6 +45,19 @@ public class AiSettingsManager {
         }
     }
 
+    /**
+     * 单轮增量知识库字符预算（返回 0 表示无限制）
+     */
+    public int getKbCharBudget() {
+        String val = prefs.get(PREF_KB_CHAR_BUDGET, String.valueOf(SysmlGroundingEngine.DEFAULT_ROUND_CHAR_BUDGET));
+        if ("无限制".equals(val) || "0".equals(val)) return 0;
+        try {
+            return Integer.parseInt(val);
+        } catch (Exception e) {
+            return SysmlGroundingEngine.DEFAULT_ROUND_CHAR_BUDGET;
+        }
+    }
+
     public void openSettingsDialog(Component parentComponent, Runnable onSavedCallback) {
         Window parentWindow = SwingUtilities.getWindowAncestor(parentComponent);
         JDialog dialog = new JDialog(parentWindow, "AI 接口与知识库配置", Dialog.ModalityType.APPLICATION_MODAL);
@@ -63,6 +77,11 @@ public class AiSettingsManager {
         JComboBox<String> historyLimitBox = new JComboBox<>(limitOptions);
         String currentLimit = prefs.get(PREF_MAX_HISTORY, "10");
         historyLimitBox.setSelectedItem(currentLimit);
+
+        String[] budgetOptions = {"8000", "16000", "32000", "无限制"};
+        JComboBox<String> kbBudgetBox = new JComboBox<>(budgetOptions);
+        String currentBudget = prefs.get(PREF_KB_CHAR_BUDGET, String.valueOf(SysmlGroundingEngine.DEFAULT_ROUND_CHAR_BUDGET));
+        kbBudgetBox.setSelectedItem(currentBudget);
 
         JTextField kbDirField = new JTextField(getKbDir(), 20);
         JButton browseKbBtn = new JButton("📂 浏览...");
@@ -109,6 +128,11 @@ public class AiSettingsManager {
         gbc.gridx = 1; gbc.gridy = 4; gbc.weightx = 1.0;
         formPanel.add(kbPanel, gbc);
 
+        gbc.gridx = 0; gbc.gridy = 5; gbc.weightx = 0.0;
+        formPanel.add(new JLabel("单轮知识库字符预算:"), gbc);
+        gbc.gridx = 1; gbc.gridy = 5; gbc.weightx = 1.0;
+        formPanel.add(kbBudgetBox, gbc);
+
         JPanel actionsPanel = new JPanel(new FlowLayout(FlowLayout.RIGHT, 8, 8));
         JButton saveBtn = new JButton("保存配置");
         JButton cancelBtn = new JButton("取消");
@@ -119,6 +143,7 @@ public class AiSettingsManager {
             String model = modelField.getText().trim();
             String selectedLimit = (String) historyLimitBox.getSelectedItem();
             String kbPath = kbDirField.getText().trim();
+            String selectedBudget = (String) kbBudgetBox.getSelectedItem();
 
             if (url.isEmpty() || model.isEmpty()) {
                 JOptionPane.showMessageDialog(dialog, "API URL 和模型名称不能为空！", "提示", JOptionPane.WARNING_MESSAGE);
@@ -130,6 +155,7 @@ public class AiSettingsManager {
             prefs.put(PREF_MODEL_NAME, model);
             prefs.put(PREF_MAX_HISTORY, selectedLimit != null ? selectedLimit : "10");
             prefs.put(PREF_KB_DIR, kbPath);
+            prefs.put(PREF_KB_CHAR_BUDGET, selectedBudget != null ? selectedBudget : String.valueOf(SysmlGroundingEngine.DEFAULT_ROUND_CHAR_BUDGET));
 
             if (onSavedCallback != null) {
                 onSavedCallback.run();

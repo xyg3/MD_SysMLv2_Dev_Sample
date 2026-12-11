@@ -5,10 +5,12 @@ import java.awt.*;
 import java.awt.event.ComponentAdapter;
 import java.awt.event.ComponentEvent;
 import java.util.ArrayList;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Set;
 
 /**
- * 话题 Tab 面板：内部容纳多轮生成记录，外层统一滚动
+ * 话题 Tab 面板：内部容纳多轮生成记录，维护会话级已学习知识库记忆与外层统一滚动
  */
 public class TopicTabPanel extends JPanel {
 
@@ -16,6 +18,11 @@ public class TopicTabPanel extends JPanel {
     private final JPanel roundsContainer = new ScrollablePanel();
     private final JScrollPane outerScrollPane;
     private final List<GenerationRoundPanel> rounds = new ArrayList<>();
+
+    // 会话级已学习的知识库文件集合（同一话题内不重复读取，保持前缀缓存命中）
+    private final LinkedHashSet<String> learnedKbFiles = new LinkedHashSet<>();
+    private String fixedSystemPrompt = null;
+    private String lastContextSignature = "";
 
     public TopicTabPanel(Component dialogOwner) {
         this.dialogOwner = dialogOwner;
@@ -54,6 +61,35 @@ public class TopicTabPanel extends JPanel {
                 }
             }
         });
+    }
+
+    public synchronized Set<String> getLearnedKbFilesSnapshot() {
+        return new LinkedHashSet<>(learnedKbFiles);
+    }
+
+    public synchronized void recordLearnedKbFiles(List<String> newFiles) {
+        if (newFiles != null) {
+            learnedKbFiles.addAll(newFiles);
+        }
+    }
+
+    public synchronized List<String> getLearnedKbFilesListSnapshot() {
+        return new ArrayList<>(learnedKbFiles);
+    }
+
+    public synchronized String getOrInitSystemPrompt(String defaultSystemPrompt) {
+        if (fixedSystemPrompt == null) {
+            fixedSystemPrompt = defaultSystemPrompt;
+        }
+        return fixedSystemPrompt;
+    }
+
+    public synchronized boolean hasContextChanged(String contextSignature) {
+        return !lastContextSignature.equals(contextSignature);
+    }
+
+    public synchronized void updateContextSignature(String contextSignature) {
+        this.lastContextSignature = contextSignature != null ? contextSignature : "";
     }
 
     public List<GenerationRoundPanel> getCompletedRoundsSnapshot() {

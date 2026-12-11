@@ -26,8 +26,10 @@ public class GenerationRoundPanel extends JPanel {
 
     private boolean expanded = true;
     private boolean completedWithCode = false;
+    private String sentUserMessage = "";
     private String debugPromptSummary = "";
-    private final List<String> loadedKbFileList = new ArrayList<>();
+    private final List<String> newlyLoadedKbFileList = new ArrayList<>();
+    private final List<String> totalLearnedKbFileList = new ArrayList<>();
 
     public GenerationRoundPanel(Component dialogOwner, TopicTabPanel parentTopic, int roundNumber, String userPrompt) {
         this.roundNumber = roundNumber;
@@ -131,15 +133,40 @@ public class GenerationRoundPanel extends JPanel {
         revalidate();
     }
 
-    public void setDebugInfo(String userPrompt, String targetPkg, String systemPrompt, int inheritedRoundsCount, List<String> kbFiles) {
-        this.loadedKbFileList.clear();
-        if (kbFiles != null) {
-            this.loadedKbFileList.addAll(kbFiles);
+    public void setSentUserMessage(String sentUserMessage) {
+        this.sentUserMessage = sentUserMessage != null ? sentUserMessage : "";
+    }
+
+    public String getSentUserMessage() {
+        return sentUserMessage;
+    }
+
+    public void setDebugInfo(
+            String userPrompt,
+            String targetPkg,
+            String systemPrompt,
+            int inheritedRoundsCount,
+            List<String> newlyLoadedKbFiles,
+            List<String> totalLearnedKbFiles,
+            LlmClient.ChatResult usageResult
+    ) {
+        this.newlyLoadedKbFileList.clear();
+        if (newlyLoadedKbFiles != null) {
+            this.newlyLoadedKbFileList.addAll(newlyLoadedKbFiles);
+        }
+        this.totalLearnedKbFileList.clear();
+        if (totalLearnedKbFiles != null) {
+            this.totalLearnedKbFileList.addAll(totalLearnedKbFiles);
         }
 
+        String usageLine = usageResult != null ? usageResult.formatCompactSummary() : "统计尚未返回";
         this.debugPromptSummary = "【轮次】: 第 " + roundNumber + " 轮\n"
                 + "【目标包名】: " + targetPkg + "\n"
-                + "【多轮上下文】: " + (inheritedRoundsCount > 0 ? "已自动带入本话题前 " + inheritedRoundsCount + " 轮代码与需求" : "无（本话题首轮）") + "\n"
+                + "【多轮上下文】: " + (inheritedRoundsCount > 0
+                        ? "已原样回放本话题前 " + inheritedRoundsCount + " 轮历史（前缀缓存友好）"
+                        : "无（本话题首轮）") + "\n"
+                + "【知识库记忆】: 本轮新读 " + newlyLoadedKbFileList.size() + " 个，本话题累计记住 " + totalLearnedKbFileList.size() + " 个\n"
+                + "【Token 与缓存】: " + usageLine + "\n"
                 + "【本轮建模需求】:\n" + userPrompt + "\n\n"
                 + "【当前 System 规则骨架】:\n" + systemPrompt;
     }
@@ -156,15 +183,24 @@ public class GenerationRoundPanel extends JPanel {
         promptArea.setEditable(false);
         promptArea.setLineWrap(true);
         promptArea.setWrapStyleWord(true);
-        debugTabs.addTab("Prompt 概览", new JScrollPane(promptArea));
+        debugTabs.addTab("Prompt 与缓存统计", new JScrollPane(promptArea));
 
         StringBuilder fileListText = new StringBuilder();
-        if (loadedKbFileList.isEmpty()) {
-            fileListText.append("未加载任何外部本地知识库文件（使用内置基础规则）。\n");
+        fileListText.append("=== 本轮新增读取的知识库文件 (").append(newlyLoadedKbFileList.size()).append(") ===\n");
+        if (newlyLoadedKbFileList.isEmpty()) {
+            fileListText.append("（本轮无需新增读取，直接复用前序轮次已学习的知识库上下文）\n");
         } else {
-            fileListText.append("本轮生成共参考了知识库中的 ").append(loadedKbFileList.size()).append(" 个规范与范例文件：\n\n");
-            for (int i = 0; i < loadedKbFileList.size(); i++) {
-                fileListText.append(String.format("[%02d] %s\n", (i + 1), loadedKbFileList.get(i)));
+            for (int i = 0; i < newlyLoadedKbFileList.size(); i++) {
+                fileListText.append(String.format("[+%02d] %s\n", (i + 1), newlyLoadedKbFileList.get(i)));
+            }
+        }
+
+        fileListText.append("\n=== 本话题累计已记住的知识库文件 (").append(totalLearnedKbFileList.size()).append(") ===\n");
+        if (totalLearnedKbFileList.isEmpty()) {
+            fileListText.append("（未加载任何外部本地知识库文件，使用内置基础规则）\n");
+        } else {
+            for (int i = 0; i < totalLearnedKbFileList.size(); i++) {
+                fileListText.append(String.format("[%02d] %s\n", (i + 1), totalLearnedKbFileList.get(i)));
             }
         }
 
@@ -172,7 +208,7 @@ public class GenerationRoundPanel extends JPanel {
         fileListArea.setFont(new Font(Font.MONOSPACED, Font.PLAIN, 12));
         fileListArea.setEditable(false);
         fileListArea.setLineWrap(false);
-        debugTabs.addTab("参考的知识库文件 (" + loadedKbFileList.size() + ")", new JScrollPane(fileListArea));
+        debugTabs.addTab("知识库记忆 (+" + newlyLoadedKbFileList.size() + " / 共" + totalLearnedKbFileList.size() + ")", new JScrollPane(fileListArea));
 
         dlg.add(debugTabs, BorderLayout.CENTER);
 

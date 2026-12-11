@@ -19,12 +19,12 @@ SysMLv2ExamplePlugin
     └── ai/
         ├── OpenAiModelingMainMenuAction.java      # [主菜单入口] 主菜单“AI建模助手 -> SysMLv2”，含工程类型校验
         ├── OpenAiModelingAction.java              # [右键入口] Containment 树右键菜单动作及停靠面板唤起
-        ├── AiModelingPanel.java                   # [核心主控] 主界面布局、包上下文同步、自愈生成编排、写回 Textual Editor
-        ├── TopicTabPanel.java                     # [UI 容器] 单个话题 Tab，管理多轮生成记录与滚动布局
-        ├── GenerationRoundPanel.java              # [UI 卡片] 单轮生成结果卡片与 Debug 检视弹窗
-        ├── AiSettingsManager.java                 # [配置层] API/模型/知识库路径/历史上限持久化与设置弹窗
-        ├── LlmClient.java                         # [通信层] OpenAI 兼容 HTTP 客户端（多轮对话与自愈修复）
-        └── SysmlGroundingEngine.java              # [知识层] 本地 SysML v2 知识库切片检索与 Prompt 装配引擎
+        ├── AiModelingPanel.java                   # [核心主控] 主界面布局、包上下文同步与活性校验、增量自愈编排、异步写回 Textual Editor
+        ├── TopicTabPanel.java                     # [UI 容器] 单个话题 Tab，维护会话级已学习知识库记忆、固定 System 前缀与滚动布局
+        ├── GenerationRoundPanel.java              # [UI 卡片] 单轮生成结果卡片（固化历史消息）与缓存命中/知识库记忆检视弹窗
+        ├── AiSettingsManager.java                 # [配置层] API/模型/知识库路径/单轮字符预算/历史上限持久化与设置弹窗
+        ├── LlmClient.java                         # [通信层] OpenAI 兼容 HTTP 客户端（多轮对话、前缀保留自愈与 Token/缓存统计）
+        └── SysmlGroundingEngine.java              # [知识层] 本地 SysML v2 知识库增量记忆、相关性打分与字符预算装配引擎
 ```
 
 ---
@@ -46,40 +46,40 @@ SysMLv2ExamplePlugin
 - `updateState()` / `getSelectedNamespace()`：根据模型树当前选中节点是否为 `Namespace` 控制菜单可用状态。
 
 ### 4. `AiModelingPanel.java`（主界面与核心编排器）
-- `syncTargetNamespaceFromSelection()`：从 Containment 浏览器当前选中节点提取所属 `Namespace`。
+- `resolveEnclosingPackageOrRoot(Object)` / `syncTargetNamespaceFromSelection()`：将模型树任意选中节点安全归位到外层 `Package`（避免误选 `PartDefinition` 等子元素）。
+- `isNamespaceAlive(Namespace, Project)` / `ensureLiveTargetNamespace(Project)`：在生成与写回前校验目标包活性，防止保存/同步后持有落入 `FreeObjectStore` 的游离引用，自动按包名从 Containment 树重定位。
 - `setTargetNamespace(Namespace)`：导出目标包的现有 SysML v2 文本、收集包内已有元素符号，并刷新顶部状态栏。
-- `triggerGenerationWithSelfHealing()`：核心异步生成流程——装配知识库与多轮历史消息 → 调用 `LlmClient.chat()` → 循环执行语法预检与 `LlmClient.heal()` 自愈修复（最多 2 次）→ 更新轮次卡片状态。
-- `dryRunValidate(Project, String)`：开启临时 `Session` 试跑 `SysMLTextualNotationUtils.importTextual()` 校验语法，随后 `cancelSession()` 回滚，不污染模型。
-- `applySelectedSysmlToModel()`：合并当前话题中勾选的轮次代码，包装 `package` 头并写入目标包的 `Textual Editor`。
-- `createNewTopicTab()` / `getCurrentTopicTab()` / `enforceHistoryLimit()`：多话题 Tab 的创建、获取与上限淘汰。
-- `sanitizeSysMLText(String)` / `refreshContextLabel()`：清洗 Markdown 围栏、注释与外层 `package` 声明；刷新上下文与知识库状态标签。
+- `triggerGenerationWithSelfHealing()`：核心异步生成流程——按话题增量检索未读知识库 → 原样回放历史轮次消息（保护前缀缓存） → 调用 `LlmClient.chatWithUsage()` → 统一按目标包包装后预检语法并在报错时触发前缀保留自愈（含定向补读未读知识库）。
+- `dryRunValidate(Project, String)` / `wrapForTargetPackage(String)`：开启临时 `Session` 试跑 `importTextual()` 校验与写回完全一致的文本，随后 `cancelSession()` 回滚。
+- `applySelectedSysmlToModel()`：若 Textual Editor 已打开则直接写回；未打开时自动打开并通过 `Timer` 异步等待挂载就绪后写回。
+- `sanitizeSysMLText(String)`：清洗 Markdown 围栏与注释、自动修正 `entry then` 漏分号为 `entry; then`，并通过括号深度校验安全剥离最外层 `package`。
+- `createNewTopicTab()` / `getCurrentTopicTab()` / `enforceHistoryLimit()` / `refreshContextLabel()`：多话题管理与状态栏刷新。
 
 ### 5. `TopicTabPanel.java`（话题 Tab 容器）
-- `addNewRound(String)`：自动折叠历史轮次，在当前话题下追加一个新的 `GenerationRoundPanel` 并滚动到底部。
-- `getCompletedRoundsSnapshot()`：返回本话题中已有有效代码的历史轮次列表，用于构建多轮对话上下文。
-- `selectOnlyThisRoundForApply(GenerationRoundPanel)`：将写回勾选框设为仅选中最新成功轮次。
-- `getSelectedCodes()`：收集当前话题内所有被勾选“写回”的代码文本。
-- `refreshLayout()` / `scrollToBottom()`：随侧边栏宽度变化重新布局与滚动到底部（配合内部类 `ScrollablePanel` 实现等宽自适应折行）。
+- `getLearnedKbFilesSnapshot()` / `recordLearnedKbFiles(List<String>)` / `getLearnedKbFilesListSnapshot()`：维护本话题会话内已学习的知识库文件集合，实现跨轮次增量记忆、零重复读取。
+- `getOrInitSystemPrompt(String)` / `hasContextChanged(String)` / `updateContextSignature(String)`：冻结本话题的 `system` 前缀并检测模型上下文变更，最大化命中 DeepSeek Context Caching。
+- `addNewRound(String)` / `getCompletedRoundsSnapshot()` / `selectOnlyThisRoundForApply(...)` / `getSelectedCodes()`：管理话题内多轮生成卡片、上下文回放快照与写回勾选状态。
+- `refreshLayout()` / `scrollToBottom()`：随侧边栏宽度变化重新布局与滚动到底部（配合内部类 `ScrollablePanel`）。
 
 ### 6. `GenerationRoundPanel.java`（单轮生成卡片）
-- `updateContent(String)`：实时更新卡片中的状态提示或生成代码。
-- `markSuccess(String)` / `markFailed(String, String)`：标记预检通过（自动勾选写回、绿色高亮）或存在错误（取消勾选、红色高亮）。
-- `setExpanded(boolean)`：展开/折叠代码展示区。
-- `setDebugInfo(...)` / `showDebugDialog(Component)`：记录并弹窗展示本轮的 System Prompt 骨架、历史上下文轮数与实际加载的知识库文件清单。
+- `setSentUserMessage(String)` / `getSentUserMessage()`：固化本轮实际发送的 `user` 消息，供后续轮次原样回放。
+- `updateContent(String)` / `markSuccess(String)` / `markFailed(String, String)` / `setExpanded(boolean)`：更新卡片内容、预检状态与折叠状态。
+- `setDebugInfo(...)` / `showDebugDialog(Component)`：弹窗展示本轮 Token 与缓存命中统计、System Prompt 骨架、以及“本轮新增读取 vs 本话题累计已记住”的知识库文件清单。
 - `isCompletedWithCode()` / `isSelected()` / `setSelected(boolean)` / `getCode()`：供 `TopicTabPanel` 读取状态与代码。
 
 ### 7. `AiSettingsManager.java`（配置持久化与弹窗）
-- `getApiUrl()` / `getApiKey()` / `getModelName()` / `getKbDir()` / `getMaxHistoryLimit()`：基于 Java `Preferences` 读取持久化配置（默认 DeepSeek 接口、保留 10 个话题）。
-- `openSettingsDialog(Component, Runnable)`：弹出模态配置窗口，支持选择本地知识库目录并在保存后触发回调刷新界面。
+- `getApiUrl()` / `getApiKey()` / `getModelName()` / `getKbDir()` / `getKbCharBudget()` / `getMaxHistoryLimit()`：基于 Java `Preferences` 读取持久化配置（默认 DeepSeek 接口、单轮知识库预算 16,000 字符、保留 10 个话题）。
+- `openSettingsDialog(Component, Runnable)`：弹出模态配置窗口，支持配置知识库路径与单轮字符预算并在保存后回调刷新界面。
 
 ### 8. `LlmClient.java`（大模型 HTTP 客户端）
-- `chat(String, String, String, List<String[]>)`：向 OpenAI 兼容接口发送多轮 `messages`（`temperature=0.0`），解析并清洗响应内容。
-- `heal(String, String, String, String, String, String)`：构造“编译器自愈专家”Prompt，将报错代码、知识库和 CATIA Magic 编译器报错发回模型修复。
-- `stripMarkdownFences(String)` / `extractContentFallback(String)` / `escapeJson(String)`：去除代码围栏、轻量级提取 JSON `content` 字段与转义。
+- `chatWithUsage(...)` / `chat(...)`：向 OpenAI 兼容接口发送多轮 `messages`（`temperature=0.0`），返回清洗后内容及 `ChatResult`（含 `prompt_tokens`、`completion_tokens` 与 `prompt_cache_hit_tokens` / `cached_tokens` 缓存命中统计）。
+- `healWithHistory(...)` / `heal(...)`：前缀缓存友好的编译器自愈修复，在原对话 `messages` 末尾追加报错反馈与定向补读知识库，保留前序完整前缀。
+- `stripMarkdownFences(String)` / `extractContentFallback(String)` / `escapeJson(String)`：响应清洗与轻量 JSON 处理。
 
-### 9. `SysmlGroundingEngine.java`（本地知识库装配引擎）
-- `assembleGroundingKnowledge(String, String, List<String>)`：常驻加载 `05_Tool_Constraints`、`02_Standard_Lib`、`03_3DS_SysMLv2_Customization`，再根据用户 Prompt 关键词（端口/连接、需求/满足、流/动作）动态匹配 `01_Language_Overview` 与 `04_Samples` 拼装成 Grounding 上下文，并记录加载文件清单。
-- `loadDirectoryFiles(...)` / `loadMatchingSysmlFiles(...)` / `appendSingleFile(...)`：按目录上限或文件名关键词筛选并读取 `.sysml`/`.txt`/`.md` 切片文件。
+### 9. `SysmlGroundingEngine.java`（本地知识库增量装配引擎）
+- `assembleIncrementalKnowledge(...)`：跳过本话题已读文件；首轮优先加载核心约束目录（`05_Tool_Constraints`、`02_Standard_Lib`、`03_3DS_SysMLv2_Customization`），再基于 10 类 SysML v2 领域关键词对 `01_Language_Overview` 与 `04_Samples` 未读文件按相关性打分排序，在字符预算内增量装配。
+- `assembleHealingSupplement(...)`：编译器报错自愈时提取报错关键词，从未读知识库中定向补读高相关参考文件。
+- `extractDomainKeywords(String)` / `scoreRelevance(...)` / `listSupportedFilesSorted(File)`：关键词提取、文件名+首部内容加权评分与文件扫描。
 
 ---
 
