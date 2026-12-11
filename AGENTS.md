@@ -19,9 +19,12 @@ description: SysMLv2ExamplePlugin 项目维护规范、安全删除铁律与每�
 
 ## 3. Git 维护与每日推送流程
 - **代理环境**：仓库已配置 `http.proxy` / `https.proxy` = `http://10.5.133.1:8080`。
-- **重大清理/重构前**：先确认 `git status` 干净，创建备份 Tag（`v<主>.<次>-pre-<主题>-YYYYMMDD`），再执行 `git push origin main --follow-tags`。
+- **确认边界（强制）**：
+  - **本地操作无需人工确认**：仅在本地生效的 Git 操作（如 `git add`、`git commit`、`git tag`）可直接执行。
+  - **远程推送必须人工确认**：涉及推送到远程代码仓库的操作（如 `git push`、`git push origin main --follow-tags`）**必须先等待用户明确确认**后方可执行。
+- **重大清理/重构前**：先确认 `git status` 干净，创建本地备份 Tag（`v<主>.<次>-pre-<主题>-YYYYMMDD`），经人工确认后执行 `git push origin main --follow-tags`。
 - **每日收尾 / 变更验证通过后**：
   1. `git status --short` 核对变更；
-  2. `git add` 并使用清晰的中文信息 `git commit`；
-  3. 打版本/每日快照 Tag（`v<主>.<次>-<主题>-YYYYMMDD` 或 `v<主>.<次>-YYYYMMDD`）；
-  4. 执行 `git push origin main --follow-tags` 推送代码与标签。
+  2. `git add` 并使用清晰的中文信息 `git commit`（本地操作，可直接执行）；
+  3. 打版本/每日快照 Tag（`v<主>.<次>-<主题>-YYYYMMDD` 或 `v<主>.<次>-YYYYMMDD`，本地操作，可直接执行）；
+  4. **经人工确认后**，执行 `git push origin main --follow-tags` 推送代码与标签。

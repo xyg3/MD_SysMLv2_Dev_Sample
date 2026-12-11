@@ -23,7 +23,10 @@
      # 删除目录到回收站
      [Microsoft.VisualBasic.FileIO.FileSystem]::DeleteDirectory($dirPath, 'OnlyErrorDialogs', 'SendToRecycleBin')
      ```
-3. **验证分工**
+3. **Git 操作确认边界（强制）**
+   - **本地操作免确认**：仅在本地仓库生效的操作（如 `git add`、`git commit`、`git tag`）可直接执行，无需等待人工确认。
+   - **远程推送必确认**：任何向远程 GitHub 仓库写入的操作（如 `git push`、`git push origin main --follow-tags`）**必须先经人工明确确认**后方可执行。
+4. **验证分工**
    - 编译打包与插件部署可通过 Gradle 命令行自动完成。
    - 启动 CATIA Magic (`msosa.exe`) 或 IntelliJ IDEA 的可视化验证由人工手动操作并确认。
 
@@ -43,7 +46,7 @@
    ```powershell
    git tag -a v<版本>-pre-<主题>-YYYYMMDD -m "<变更前备份说明>"
    ```
-3. 推送分支与标签到 GitHub：
+3. **经人工确认后**，推送分支与标签到 GitHub：
    ```powershell
    git push origin main --follow-tags
    ```
@@ -78,16 +81,16 @@
    ```powershell
    git status --short
    ```
-2. 暂存并提交变更：
+2. 暂存并提交变更（本地操作，无需人工确认）：
    ```powershell
    git add -A
    git commit -m "<简明中文说明本次开发/维护内容>"
    ```
-3. 创建版本/每日快照标签（命名规范：`v<主>.<次>-<主题>-YYYYMMDD` 或 `v<主>.<次>-YYYYMMDD`，例如 `v1.2-ai-only-20261211`）：
+3. 创建版本/每日快照标签（本地操作，无需人工确认；命名规范：`v<主>.<次>-<主题>-YYYYMMDD` 或 `v<主>.<次>-YYYYMMDD`，例如 `v1.2-ai-only-20261211`）：
    ```powershell
    git tag -a v<版本>-YYYYMMDD -m "<本次发布或每日快照说明>"
    ```
-4. 推送代码与标签到远程仓库：
+4. **经人工确认后**，推送代码与标签到远程仓库：
    ```powershell
    git push origin main --follow-tags
    ```
