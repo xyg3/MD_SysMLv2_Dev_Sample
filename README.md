@@ -11,7 +11,7 @@
 ```text
 SysMLv2ExamplePlugin
 ├── build.gradle / gradle.properties / gradlew*    # Gradle 编译、打包、一键部署 (deployPlugin) 与运行配置
-├── AGENTS.md / WORKFLOW.md                        # 项目级维护规则与每日 Git 推送工作流
+├── AGENTS.md                                      # 项目级维护规则与安全删除规范
 ├── README.md                                      # 工程结构与核心类说明文档
 ├── src/main/resources/plugin.xml                  # CATIA Magic 插件清单与入口声明
 └── src/main/java/com/dassault_systemes/modeler/magic/sysml/examples/
@@ -89,4 +89,4 @@ SysMLv2ExamplePlugin
   ```powershell
   .\gradlew.bat clean deployPlugin
   ```
-- 完整开发与 Git 推送规范见 [WORKFLOW.md](./WORKFLOW.md)。
+- 项目维护规范见 [AGENTS.md](./AGENTS.md)。

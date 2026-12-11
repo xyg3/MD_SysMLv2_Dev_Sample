@@ -9,3 +9,6 @@ out/
 .idea/
 *.iml
 .DS_Store
+
+# Local-only workflow documentation (kept locally, not pushed to remote repo)
+WORKFLOW.md
