@@ -18,7 +18,7 @@ description: SysMLv2ExamplePlugin 项目维护规范、安全删除铁律与每�
 - 代理终端无法向用户桌面弹出 GUI 窗口，无需强行启动 IntelliJ IDEA 或 `msosa.exe`；部署完成后**暂停并等待用户手动启动 CATIA Magic 验证通过并回复确认**，再执行提交与推送。
 
 ## 3. Git 维护与每日推送流程
-- **代理环境**：仓库已配置 `http.proxy` / `https.proxy` = `http://10.5.133.1:8080`。
+- **代理环境**：仓库已在本地 `.git/config` 配置 `http.proxy` / `https.proxy`（不在文档中明文记录内网代理地址）。
 - **确认边界（强制）**：
   - **本地操作无需人工确认**：仅在本地生效的 Git 操作（如 `git add`、`git commit`、`git tag`）可直接执行。
   - **远程推送必须人工确认**：涉及推送到远程代码仓库的操作（如 `git push`、`git push origin main --follow-tags`）**必须先等待用户明确确认**后方可执行。

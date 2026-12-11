@@ -7,10 +7,10 @@
 ## 一、前置配置与安全红线
 
 1. **Git 代理配置**
-   - 当前仓库已配置公司代理，避免 GitHub 推送连接重置：
+   - 当前仓库已在本地 `.git/config` 中配置公司代理（切勿将真实代理地址明文写入仓库文档），避免 GitHub 推送连接重置：
      ```powershell
-     git config http.proxy http://10.5.133.1:8080
-     git config https.proxy http://10.5.133.1:8080
+     git config http.proxy http://<代理IP>:<端口>
+     git config https.proxy http://<代理IP>:<端口>
      ```
 2. **文件删除铁律**
    - 任何文件或目录删除前，**必须先列出清单并经人工确认**。
