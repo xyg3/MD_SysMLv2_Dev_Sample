@@ -32,10 +32,13 @@ public class OpenAiModelingAction extends DefaultBrowserAction {
         }
 
         // 2. 唤醒并显示右侧停靠面板
-        showRightSidebarTab();
+        showAiSidebar(aiPanel);
     }
 
-    private void showRightSidebarTab() {
+    /**
+     * 唤醒并显示右侧 AI 建模助手停靠面板（供右键菜单与主菜单共用）
+     */
+    public static void showAiSidebar(AiModelingPanel aiPanel) {
         MainFrame mainFrame = Application.getInstance().getMainFrame();
         if (mainFrame == null) return;
 
