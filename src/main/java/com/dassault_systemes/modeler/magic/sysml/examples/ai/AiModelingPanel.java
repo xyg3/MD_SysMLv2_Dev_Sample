@@ -38,6 +38,10 @@ public class AiModelingPanel extends JPanel {
     private final JButton syncBtn = new JButton("🔄 同步选中包");
     private final JButton settingsBtn = new JButton("⚙ 设置");
     private final JTextArea promptInput = new JTextArea(3, 0);
+    private final JComboBox<String> viewModeBox = new JComboBox<>(new String[]{
+            AiSettingsManager.VIEW_MODE_DECLARATIVE,
+            AiSettingsManager.VIEW_MODE_NONE
+    });
     private final JButton generateBtn = new JButton("AI 生成并自愈校验");
     private final JButton applyBtn = new JButton("更新到 Textual Editor");
     private final JButton newTopicBtn = new JButton("+ 新建话题");
@@ -83,7 +87,18 @@ public class AiModelingPanel extends JPanel {
         btnPanel.add(generateBtn);
         btnPanel.add(applyBtn);
         btnPanel.add(newTopicBtn);
-        topPanel.add(btnPanel, BorderLayout.SOUTH);
+
+        // 视图 (Diagram) 生成模式选择条：支持声明式视图 / 不生成视图随时切换
+        viewModeBox.setSelectedItem(settingsManager.getViewMode());
+        viewModeBox.setToolTipText("选择是否随模型一并生成 CATIA Magic 2026R2 声明式视图 (View / Diagram)");
+        JPanel viewModePanel = new JPanel(new BorderLayout(6, 0));
+        viewModePanel.add(new JLabel("视图(Diagram)模式:"), BorderLayout.WEST);
+        viewModePanel.add(viewModeBox, BorderLayout.CENTER);
+
+        JPanel southActionsPanel = new JPanel(new BorderLayout(0, 6));
+        southActionsPanel.add(viewModePanel, BorderLayout.NORTH);
+        southActionsPanel.add(btnPanel, BorderLayout.SOUTH);
+        topPanel.add(southActionsPanel, BorderLayout.SOUTH);
 
         add(topPanel, BorderLayout.NORTH);
 
@@ -94,6 +109,12 @@ public class AiModelingPanel extends JPanel {
         refreshContextLabel();
         createNewTopicTab(); // 默认初始化第一个话题 Tab
 
+        viewModeBox.addActionListener(e -> {
+            Object sel = viewModeBox.getSelectedItem();
+            if (sel != null) {
+                settingsManager.setViewMode(sel.toString());
+            }
+        });
         syncBtn.addActionListener(e -> syncTargetNamespaceFromSelection());
         settingsBtn.addActionListener(e -> settingsManager.openSettingsDialog(this, () -> {
             enforceHistoryLimit();
@@ -348,6 +369,10 @@ public class AiModelingPanel extends JPanel {
         applyBtn.setEnabled(false);
         newTopicBtn.setEnabled(false);
 
+        final String selectedViewMode = viewModeBox.getSelectedItem() != null
+                ? viewModeBox.getSelectedItem().toString()
+                : AiSettingsManager.VIEW_MODE_DECLARATIVE;
+
         GenerationRoundPanel currentRound = activeTab.addNewRound(userPrompt);
 
         CompletableFuture.runAsync(() -> {
@@ -356,11 +381,14 @@ public class AiModelingPanel extends JPanel {
                 String kbPath = settingsManager.getKbDir();
                 int kbCharBudget = settingsManager.getKbCharBudget();
 
-                // 1. 基于本话题已读知识库集合，只增量检索本轮尚未读过的新文件
+                // 1. 基于本话题已读知识库集合，只增量检索本轮尚未读过的新文件（开启视图模式时自动补充视图相关检索词）
                 Set<String> alreadyLearnedKb = activeTab.getLearnedKbFilesSnapshot();
                 List<String> newlyLoadedKbFiles = new ArrayList<>();
+                String kbQueryPrompt = AiSettingsManager.VIEW_MODE_NONE.equals(selectedViewMode)
+                        ? userPrompt
+                        : (userPrompt + " view diagram render expose standardviewdefinitions");
                 String incrementalKb = groundingEngine.assembleIncrementalKnowledge(
-                        kbPath, userPrompt, alreadyLearnedKb, kbCharBudget, newlyLoadedKbFiles
+                        kbPath, kbQueryPrompt, alreadyLearnedKb, kbCharBudget, newlyLoadedKbFiles
                 );
 
                 // 2. 话题内固定 System Prompt，确保前序消息前缀一字不变（最大化命中 DeepSeek Context Caching）
@@ -416,6 +444,11 @@ public class AiModelingPanel extends JPanel {
                 } else {
                     currentUserMsgBuilder.append("【第 ").append(currentRound.getRoundNumber())
                             .append(" 轮增量/修改需求】：\n").append(userPrompt);
+                }
+
+                String viewInstruction = buildViewModeInstruction(selectedViewMode);
+                if (!viewInstruction.isEmpty()) {
+                    currentUserMsgBuilder.append("\n\n").append(viewInstruction);
                 }
 
                 String currentUserMessage = currentUserMsgBuilder.toString();
@@ -520,6 +553,31 @@ public class AiModelingPanel extends JPanel {
                 });
             }
         });
+    }
+
+    /**
+     * 按用户选择的视图模式生成对应的 CATIA Magic 2026R2 视图输出指令（放在当前轮 user 消息末尾，不破坏前序前缀缓存）
+     */
+    private static String buildViewModeInstruction(String viewMode) {
+        if (AiSettingsManager.VIEW_MODE_NONE.equals(viewMode)) {
+            return "【本轮视图(Diagram)要求】：本轮仅输出模型元素定义，严禁生成任何 view（视图/图表）块。";
+        }
+        // 默认：轻量声明式视图（使用达索内置过滤视图 DS_Views::SymbolicViewsByExpression，自动过滤标准库继承特征与 doc 注释）
+        return "【本轮视图(Diagram)要求 - 轻量声明式视图】：\n"
+                + "请在包内末尾为本次建模内容配套生成 1~2 个简洁的 CATIA Magic 2026R2 过滤视图（view），必须使用 `DS_Views::SymbolicViewsByExpression` 中的视图定义（严禁使用未过滤的 `StandardViewDefinitions::gv`，否则会把标准库继承的 `doc` 和 `Occurrence/Part` 底层特征全部铺满画布）：\n"
+                + "1. 部件与端口互联视图（首选）：\n"
+                + "   view 'System Overview' : DS_Views::SymbolicViewsByExpression::'Parts&PortsNestedView' {\n"
+                + "       expose <顶层part实例名>;\n"
+                + "       expose <顶层part实例名>::*;\n"
+                + "   }\n"
+                + "2. 部件分解树视图：`DS_Views::SymbolicViewsByExpression::PartsTreeView`；\n"
+                + "3. 状态机视图：`DS_Views::SymbolicViewsByExpression::StatesNestedView`（仅 `expose <顶层元素>::<状态机名>::**;`）；\n"
+                + "4. 动作流视图：`DS_Views::SymbolicViewsByExpression::ActionsNestedView`；\n"
+                + "5. 需求树视图：`DS_Views::SymbolicViewsByExpression::RequirementsTreeView`；\n"
+                + "6. 【严格约束】：\n"
+                + "   - 每个 `view` 最多只写 1~2 行 `expose`（仅暴露顶层主系统或主状态机），严禁逐个枚举子部件/端口/属性；\n"
+                + "   - 严禁生成 `DiagramInterchange`、`NodeView`、`EdgeView` 或 `x/y/width/height` 坐标属性；\n"
+                + "   - `expose` 只能引用当前包内已真实声明的元素名，严禁引用外层 package 自身名称或不存在的路径。";
     }
 
     private void enableActionButtons() {

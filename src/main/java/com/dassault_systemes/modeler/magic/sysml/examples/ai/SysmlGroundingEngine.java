@@ -18,6 +18,8 @@ public class SysmlGroundingEngine {
 
     public static final int DEFAULT_ROUND_CHAR_BUDGET = 16_000;
     public static final int DEFAULT_HEALING_CHAR_BUDGET = 6_000;
+    private static final int MAX_SINGLE_FILE_SLICE_CHARS = 4_500;
+    private static final int MIN_SLICE_REMAINING_CHARS = 1_500;
 
     private static final String[] CORE_DIRS = {
             "05_Tool_Constraints",
@@ -154,11 +156,22 @@ public class SysmlGroundingEngine {
                 fallbackCount++;
             }
 
-            if (usedChars > 0 && usedChars + cand.content.length() > budget) {
-                continue;
+            int remaining = budget == Integer.MAX_VALUE ? Integer.MAX_VALUE : (budget - usedChars);
+            if (remaining <= 0) break;
+
+            String slice = cand.content;
+            if (slice.length() > remaining) {
+                if (remaining < MIN_SLICE_REMAINING_CHARS) {
+                    continue;
+                }
+                slice = truncateAtLineBoundary(slice, Math.min(remaining, MAX_SINGLE_FILE_SLICE_CHARS));
+            } else if (slice.length() > MAX_SINGLE_FILE_SLICE_CHARS && budget != Integer.MAX_VALUE) {
+                // 对超大示例文件（如 5000+ 行的 View Modeling.sysml）截取头部核心范例，避免单文件吃光整轮预算
+                slice = truncateAtLineBoundary(slice, MAX_SINGLE_FILE_SLICE_CHARS);
             }
-            appendSection(body, cand.displayPath, cand.content);
-            usedChars += cand.content.length();
+
+            appendSection(body, cand.displayPath, slice);
+            usedChars += slice.length();
             selectedThisRound.add(cand.displayPath);
             if (newlyLoadedFilesTracker != null) {
                 newlyLoadedFilesTracker.add(cand.displayPath);
@@ -303,6 +316,9 @@ public class SysmlGroundingEngine {
         if (containsAny(lower, "部件", "子系统", "架构", "结构", "组件", "part", "subsystem", "component", "structure")) {
             addAllUnique(keywords, "part", "structure", "definition");
         }
+        if (containsAny(lower, "视图", "图", "图表", "框图", "画图", "布局", "坐标", "view", "diagram", "expose", "render", "diagraminterchange", "nodeview")) {
+            addAllUnique(keywords, "view", "diagram", "render", "expose", "standardviewdefinitions");
+        }
         return keywords;
     }
 
@@ -360,6 +376,15 @@ public class SysmlGroundingEngine {
         } catch (IOException ignored) {
             return "";
         }
+    }
+
+    private static String truncateAtLineBoundary(String content, int maxChars) {
+        if (content.length() <= maxChars) return content;
+        int cut = content.lastIndexOf('\n', maxChars);
+        if (cut < maxChars / 2) {
+            cut = maxChars;
+        }
+        return content.substring(0, cut).trim() + "\n/* ... (文件较长，已截取前部核心范例) ... */";
     }
 
     private static void appendSection(StringBuilder sb, String displayPath, String content) {

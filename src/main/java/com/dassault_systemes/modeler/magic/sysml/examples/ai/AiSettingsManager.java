@@ -16,6 +16,10 @@ public class AiSettingsManager {
     private static final String PREF_MAX_HISTORY = "ai_llm_max_history";
     private static final String PREF_KB_DIR = "ai_llm_kb_dir";
     private static final String PREF_KB_CHAR_BUDGET = "ai_llm_kb_char_budget";
+    private static final String PREF_VIEW_MODE = "ai_llm_view_mode";
+
+    public static final String VIEW_MODE_DECLARATIVE = "声明式视图 (推荐)";
+    public static final String VIEW_MODE_NONE = "不生成视图";
 
     private final Preferences prefs = Preferences.userNodeForPackage(AiModelingPanel.class);
 
@@ -55,6 +59,20 @@ public class AiSettingsManager {
             return Integer.parseInt(val);
         } catch (Exception e) {
             return SysmlGroundingEngine.DEFAULT_ROUND_CHAR_BUDGET;
+        }
+    }
+
+    public String getViewMode() {
+        String val = prefs.get(PREF_VIEW_MODE, VIEW_MODE_DECLARATIVE);
+        if (VIEW_MODE_NONE.equals(val)) {
+            return VIEW_MODE_NONE;
+        }
+        return VIEW_MODE_DECLARATIVE;
+    }
+
+    public void setViewMode(String mode) {
+        if (mode != null && !mode.isBlank()) {
+            prefs.put(PREF_VIEW_MODE, mode);
         }
     }
 

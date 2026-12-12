@@ -49,7 +49,7 @@ SysMLv2ExamplePlugin
 - `resolveEnclosingPackageOrRoot(Object)` / `syncTargetNamespaceFromSelection()`：将模型树任意选中节点安全归位到外层 `Package`（避免误选 `PartDefinition` 等子元素）。
 - `isNamespaceAlive(Namespace, Project)` / `ensureLiveTargetNamespace(Project)`：在生成与写回前校验目标包活性，防止保存/同步后持有落入 `FreeObjectStore` 的游离引用，自动按包名从 Containment 树重定位。
 - `setTargetNamespace(Namespace)`：导出目标包的现有 SysML v2 文本、收集包内已有元素符号，并刷新顶部状态栏。
-- `triggerGenerationWithSelfHealing()`：核心异步生成流程——按话题增量检索未读知识库 → 原样回放历史轮次消息（保护前缀缓存） → 调用 `LlmClient.chatWithUsage()` → 统一按目标包包装后预检语法并在报错时触发前缀保留自愈（含定向补读未读知识库）。
+- `triggerGenerationWithSelfHealing()` / `buildViewModeInstruction(String)`：核心异步生成流程——按话题增量检索未读知识库 → 原样回放历史轮次消息（保护前缀缓存） → 按视图模式下拉框（`声明式视图 (推荐)` / `不生成视图`）附带达索过滤视图指令（`DS_Views::SymbolicViewsByExpression`） → 调用 `LlmClient.chatWithUsage()` → 统一按目标包包装后预检语法并在报错时触发前缀保留自愈。
 - `dryRunValidate(Project, String)` / `wrapForTargetPackage(String)`：开启临时 `Session` 试跑 `importTextual()` 校验与写回完全一致的文本，随后 `cancelSession()` 回滚。
 - `applySelectedSysmlToModel()`：若 Textual Editor 已打开则直接写回；未打开时自动打开并通过 `Timer` 异步等待挂载就绪后写回。
 - `sanitizeSysMLText(String)`：清洗 Markdown 围栏与注释、自动修正 `entry then` 漏分号为 `entry; then`，并通过括号深度校验安全剥离最外层 `package`。
@@ -68,7 +68,7 @@ SysMLv2ExamplePlugin
 - `isCompletedWithCode()` / `isSelected()` / `setSelected(boolean)` / `getCode()`：供 `TopicTabPanel` 读取状态与代码。
 
 ### 7. `AiSettingsManager.java`（配置持久化与弹窗）
-- `getApiUrl()` / `getApiKey()` / `getModelName()` / `getKbDir()` / `getKbCharBudget()` / `getMaxHistoryLimit()`：基于 Java `Preferences` 读取持久化配置（默认 DeepSeek 接口、单轮知识库预算 16,000 字符、保留 10 个话题）。
+- `getApiUrl()` / `getApiKey()` / `getModelName()` / `getKbDir()` / `getKbCharBudget()` / `getViewMode()` / `setViewMode(String)` / `getMaxHistoryLimit()`：基于 Java `Preferences` 读取/保存持久化配置（默认 DeepSeek 接口、单轮知识库预算 16,000 字符、默认声明式视图、保留 10 个话题）。
 - `openSettingsDialog(Component, Runnable)`：弹出模态配置窗口，支持配置知识库路径与单轮字符预算并在保存后回调刷新界面。
 
 ### 8. `LlmClient.java`（大模型 HTTP 客户端）
@@ -77,7 +77,7 @@ SysMLv2ExamplePlugin
 - `stripMarkdownFences(String)` / `extractContentFallback(String)` / `escapeJson(String)`：响应清洗与轻量 JSON 处理。
 
 ### 9. `SysmlGroundingEngine.java`（本地知识库增量装配引擎）
-- `assembleIncrementalKnowledge(...)`：跳过本话题已读文件；首轮优先加载核心约束目录（`05_Tool_Constraints`、`02_Standard_Lib`、`03_3DS_SysMLv2_Customization`），再基于 10 类 SysML v2 领域关键词对 `01_Language_Overview` 与 `04_Samples` 未读文件按相关性打分排序，在字符预算内增量装配。
+- `assembleIncrementalKnowledge(...)`：跳过本话题已读文件；首轮优先加载核心约束目录（`05_Tool_Constraints`、`02_Standard_Lib`、`03_3DS_SysMLv2_Customization`），再基于 11 类 SysML v2 领域关键词（含视图/图表 `view/diagram/expose/render`）对 `01_Language_Overview` 与 `04_Samples` 未读文件按相关性打分排序，在字符预算内增量装配，并对超大范例文件按行截断切片。
 - `assembleHealingSupplement(...)`：编译器报错自愈时提取报错关键词，从未读知识库中定向补读高相关参考文件。
 - `extractDomainKeywords(String)` / `scoreRelevance(...)` / `listSupportedFilesSorted(File)`：关键词提取、文件名+首部内容加权评分与文件扫描。
 
