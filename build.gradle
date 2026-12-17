@@ -26,12 +26,19 @@ tasks.withType(JavaCompile).configureEach {
     targetCompatibility = JavaVersion.VERSION_17
 }
 
-// 3. 动态依赖扫描（全部采用 compileOnly，不打进插件最终产物）
+// 3. 仓库与依赖配置
+repositories {
+    mavenCentral()
+}
+
 dependencies {
-    // 自动扫描 MagicDraw 安装目录下的核心库及全部依赖
+    // 自动扫描 MagicDraw 安装目录下的核心库及全部依赖（compileOnly，不打进插件产物）
     compileOnly fileTree(dir: new File(catiaHome, 'lib'), include: ['**/*.jar'])
     // 自动扫描已安装插件的开放 API（如 SysML Profile、UML 支持包等）
     compileOnly fileTree(dir: new File(catiaHome, 'plugins'), include: ['**/*.jar'])
+
+    // Apache PDFBox：用于高保真提取外部 PDF 中的 SysML v2 脚本与中英文文本
+    implementation 'org.apache.pdfbox:pdfbox:2.0.32'
 }
 
 // 4. 打包插件 JAR（保持文件名规范）
@@ -50,6 +57,10 @@ tasks.register('deployPlugin', Copy) {
 
     // 复制编译产物 JAR
     from tasks.named('jar')
+    // 复制运行时第三方依赖（PDFBox 等）到插件 lib/ 目录
+    from(configurations.runtimeClasspath) {
+        into 'lib'
+    }
     // 复制 plugin.xml
     from('src/main/resources') {
         include 'plugin.xml'

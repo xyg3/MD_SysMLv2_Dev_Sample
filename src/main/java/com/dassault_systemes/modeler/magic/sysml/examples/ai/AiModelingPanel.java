@@ -15,6 +15,7 @@ import com.nomagic.magicdraw.ui.browser.Node;
 
 import javax.annotation.CheckForNull;
 import javax.swing.*;
+import javax.swing.filechooser.FileNameExtensionFilter;
 import java.awt.*;
 import java.io.File;
 import java.util.ArrayDeque;
@@ -35,8 +36,12 @@ public class AiModelingPanel extends JPanel {
     private final AiSettingsManager settingsManager = new AiSettingsManager();
 
     private final JLabel contextLabel = new JLabel("<html>当前上下文：<font color='gray'>未选择 Namespace</font></html>");
+    private final JButton importFileBtn = new JButton("📂 导入文件");
     private final JButton syncBtn = new JButton("🔄 同步选中包");
     private final JButton settingsBtn = new JButton("⚙ 设置");
+    private final JPanel attachmentBar = new JPanel(new BorderLayout(6, 0));
+    private final JLabel attachmentLabel = new JLabel();
+    private final JButton clearAttachmentBtn = new JButton("✕");
     private final JTextArea promptInput = new JTextArea(3, 0);
     private final JComboBox<String> viewModeBox = new JComboBox<>(new String[]{
             AiSettingsManager.VIEW_MODE_DECLARATIVE,
@@ -45,6 +50,11 @@ public class AiModelingPanel extends JPanel {
     private final JButton generateBtn = new JButton("AI 生成并自愈校验");
     private final JButton applyBtn = new JButton("更新到 Textual Editor");
     private final JButton newTopicBtn = new JButton("+ 新建话题");
+
+    @CheckForNull
+    private ExternalSysmlFileReader.ReadResult attachedExternalFile = null;
+    @CheckForNull
+    private File lastImportDir = null;
 
     // 话题 Tab 容器：1 个 Tab = 1 个独立多轮对话话题
     private final JTabbedPane topicTabbedPane = new JTabbedPane(JTabbedPane.TOP);
@@ -70,14 +80,34 @@ public class AiModelingPanel extends JPanel {
         contextHeaderPanel.add(contextLabel, BorderLayout.CENTER);
 
         JPanel headerRightBtns = new JPanel(new FlowLayout(FlowLayout.RIGHT, 4, 0));
+        importFileBtn.setMargin(new Insets(2, 6, 2, 6));
+        importFileBtn.setToolTipText("读取外部 PDF / .sysml / .txt / .md 文件，支持直接提取预检写回或作为 AI 参考附件");
         syncBtn.setMargin(new Insets(2, 6, 2, 6));
         settingsBtn.setMargin(new Insets(2, 6, 2, 6));
+        headerRightBtns.add(importFileBtn);
         headerRightBtns.add(syncBtn);
         headerRightBtns.add(settingsBtn);
         contextHeaderPanel.add(headerRightBtns, BorderLayout.EAST);
 
+        // 外部参考文件附件状态条（仅附加参考文件时显示）
+        attachmentBar.setBackground(new Color(235, 245, 255));
+        attachmentBar.setBorder(BorderFactory.createCompoundBorder(
+                BorderFactory.createLineBorder(new Color(180, 210, 240), 1, true),
+                BorderFactory.createEmptyBorder(3, 8, 3, 6)
+        ));
+        clearAttachmentBtn.setMargin(new Insets(0, 5, 0, 5));
+        clearAttachmentBtn.setFocusPainted(false);
+        clearAttachmentBtn.setToolTipText("清除已附加的外部参考文件");
+        attachmentBar.add(attachmentLabel, BorderLayout.CENTER);
+        attachmentBar.add(clearAttachmentBtn, BorderLayout.EAST);
+        attachmentBar.setVisible(false);
+
+        JPanel topHeaderGroup = new JPanel(new BorderLayout(0, 4));
+        topHeaderGroup.add(contextHeaderPanel, BorderLayout.NORTH);
+        topHeaderGroup.add(attachmentBar, BorderLayout.SOUTH);
+
         JPanel topPanel = new JPanel(new BorderLayout(6, 6));
-        topPanel.add(contextHeaderPanel, BorderLayout.NORTH);
+        topPanel.add(topHeaderGroup, BorderLayout.NORTH);
 
         JScrollPane promptScroll = new JScrollPane(promptInput);
         promptScroll.setHorizontalScrollBarPolicy(ScrollPaneConstants.HORIZONTAL_SCROLLBAR_NEVER);
@@ -115,6 +145,8 @@ public class AiModelingPanel extends JPanel {
                 settingsManager.setViewMode(sel.toString());
             }
         });
+        importFileBtn.addActionListener(e -> handleImportExternalFile());
+        clearAttachmentBtn.addActionListener(e -> clearAttachedExternalFile());
         syncBtn.addActionListener(e -> syncTargetNamespaceFromSelection());
         settingsBtn.addActionListener(e -> settingsManager.openSettingsDialog(this, () -> {
             enforceHistoryLimit();
@@ -368,12 +400,19 @@ public class AiModelingPanel extends JPanel {
         generateBtn.setEnabled(false);
         applyBtn.setEnabled(false);
         newTopicBtn.setEnabled(false);
+        importFileBtn.setEnabled(false);
 
         final String selectedViewMode = viewModeBox.getSelectedItem() != null
                 ? viewModeBox.getSelectedItem().toString()
                 : AiSettingsManager.VIEW_MODE_DECLARATIVE;
+        final ExternalSysmlFileReader.ReadResult roundAttachment = this.attachedExternalFile;
+        if (roundAttachment != null) {
+            clearAttachedExternalFile();
+        }
 
-        GenerationRoundPanel currentRound = activeTab.addNewRound(userPrompt);
+        GenerationRoundPanel currentRound = activeTab.addNewRound(
+                roundAttachment != null ? ("[附:" + roundAttachment.fileName + "] " + userPrompt) : userPrompt
+        );
 
         CompletableFuture.runAsync(() -> {
             try {
@@ -438,6 +477,15 @@ public class AiModelingPanel extends JPanel {
                         currentUserMsgBuilder.append("【当前包(").append(targetPkg).append(")已有 SysML v2 代码】：\n")
                                 .append(currentContextText).append("\n\n");
                     }
+                }
+                if (roundAttachment != null) {
+                    currentUserMsgBuilder.append("【外部参考文件内容 (")
+                            .append(roundAttachment.fileName)
+                            .append(" / ")
+                            .append(roundAttachment.fileType)
+                            .append(")】：\n")
+                            .append(roundAttachment.rawText)
+                            .append("\n\n");
                 }
                 if (priorRounds.isEmpty()) {
                     currentUserMsgBuilder.append("【第 1 轮架构建模需求】：\n").append(userPrompt);
@@ -580,10 +628,211 @@ public class AiModelingPanel extends JPanel {
                 + "   - `expose` 只能引用当前包内已真实声明的元素名，严禁引用外层 package 自身名称或不存在的路径。";
     }
 
+    // -------------------------------------------------------------
+    // 外部 PDF / 文本文件导入（支持直接提取预检写回 & 作为 AI 参考附件）
+    // -------------------------------------------------------------
+
+    private void handleImportExternalFile() {
+        JFileChooser chooser = new JFileChooser();
+        chooser.setDialogTitle("选择包含 SysML v2 脚本的 PDF 或文本文件");
+        if (lastImportDir != null && lastImportDir.isDirectory()) {
+            chooser.setCurrentDirectory(lastImportDir);
+        }
+        FileNameExtensionFilter filter = new FileNameExtensionFilter(
+                "SysML v2 / 文本 / PDF (*.sysml, *.txt, *.md, *.pdf)",
+                "sysml", "txt", "md", "pdf"
+        );
+        chooser.setFileFilter(filter);
+
+        int ret = chooser.showOpenDialog(this);
+        if (ret != JFileChooser.APPROVE_OPTION) return;
+
+        File selectedFile = chooser.getSelectedFile();
+        if (selectedFile == null) return;
+        lastImportDir = selectedFile.getParentFile();
+
+        ExternalSysmlFileReader.ReadResult readResult;
+        try {
+            readResult = ExternalSysmlFileReader.readFile(selectedFile);
+        } catch (Exception ex) {
+            JOptionPane.showMessageDialog(this,
+                    "读取文件失败：" + ex.getMessage(),
+                    "导入失败", JOptionPane.ERROR_MESSAGE);
+            return;
+        }
+
+        String preview = readResult.extractedSysml;
+        if (preview.length() > 600) {
+            preview = preview.substring(0, 600) + "\n... (共 " + readResult.extractedSysml.length() + " 字符)";
+        }
+
+        JTextArea previewArea = new JTextArea(preview, 12, 52);
+        previewArea.setFont(new Font(Font.MONOSPACED, Font.PLAIN, 12));
+        previewArea.setEditable(false);
+        previewArea.setLineWrap(true);
+        previewArea.setWrapStyleWord(true);
+
+        JPanel msgPanel = new JPanel(new BorderLayout(6, 6));
+        msgPanel.add(new JLabel("<html>已读取 <b>" + escapeHtml(readResult.fileName) + "</b> ("
+                + readResult.fileType + "，原文 " + readResult.rawText.length()
+                + " 字符，提取脚本 " + readResult.extractedSysml.length() + " 字符)。请选择使用方式：</html>"),
+                BorderLayout.NORTH);
+        msgPanel.add(new JScrollPane(previewArea), BorderLayout.CENTER);
+
+        Object[] options = {"直接提取并预检写回", "作为参考附件喂给 AI", "取消"};
+        int choice = JOptionPane.showOptionDialog(
+                this,
+                msgPanel,
+                "外部文件导入方式",
+                JOptionPane.YES_NO_CANCEL_OPTION,
+                JOptionPane.PLAIN_MESSAGE,
+                null,
+                options,
+                options[0]
+        );
+
+        if (choice == 0) {
+            importExternalSysmlDirectly(readResult);
+        } else if (choice == 1) {
+            attachExternalFileForAi(readResult);
+        }
+    }
+
+    private void attachExternalFileForAi(ExternalSysmlFileReader.ReadResult result) {
+        this.attachedExternalFile = result;
+        attachmentLabel.setText("<html>📎 已附加参考文件：<b>" + escapeHtml(result.fileName)
+                + "</b> <font color='#555555'>(" + result.fileType + ", " + result.rawText.length() + " 字符)</font></html>");
+        attachmentBar.setVisible(true);
+        revalidate();
+        repaint();
+    }
+
+    private void clearAttachedExternalFile() {
+        this.attachedExternalFile = null;
+        attachmentLabel.setText("");
+        attachmentBar.setVisible(false);
+        revalidate();
+        repaint();
+    }
+
+    /**
+     * 模式 1：直接将外部文件提取的 SysML v2 脚本作为新轮次载入面板，执行编译器预检；
+     * 若存在语法错误且已配置 API Key，则自动触发 AI 自愈修复，通过后可直接一键写回 Textual Editor。
+     */
+    private void importExternalSysmlDirectly(ExternalSysmlFileReader.ReadResult readResult) {
+        Project project = Application.getInstance().getProject();
+        if (project == null) {
+            JOptionPane.showMessageDialog(this, "请先在 CATIA Magic 中打开 SysML v2 项目。");
+            return;
+        }
+
+        syncTargetNamespaceFromSelection();
+        ensureLiveTargetNamespace(project);
+
+        TopicTabPanel activeTab = getCurrentTopicTab();
+        String roundTitlePrompt = "[外部导入] " + readResult.fileName + " (" + readResult.fileType + ")";
+        GenerationRoundPanel currentRound = activeTab.addNewRound(roundTitlePrompt);
+
+        generateBtn.setEnabled(false);
+        applyBtn.setEnabled(false);
+        newTopicBtn.setEnabled(false);
+        importFileBtn.setEnabled(false);
+
+        CompletableFuture.runAsync(() -> {
+            try {
+                String targetPkg = this.targetNamespaceName.isEmpty() ? "RootNamespace" : this.targetNamespaceName;
+                String candidateSysml = sanitizeSysMLText(readResult.extractedSysml);
+                currentRound.setSentUserMessage("【外部导入的 SysML v2 脚本 (" + readResult.fileName + ")】：\n" + candidateSysml);
+
+                String apiUrl = settingsManager.getApiUrl();
+                String apiKey = settingsManager.getApiKey();
+                String modelName = settingsManager.getModelName();
+                String kbPath = settingsManager.getKbDir();
+
+                String lastError = null;
+                LlmClient.ChatResult healUsage = null;
+                List<String> healingKbFilesTotal = new ArrayList<>();
+
+                int maxAttempts = (apiKey != null && !apiKey.isBlank()) ? MAX_SELF_HEALING_RETRIES : 0;
+
+                for (int attempt = 0; attempt <= maxAttempts; attempt++) {
+                    final String toValidate = sanitizeSysMLText(candidateSysml);
+                    final int step = attempt + 1;
+
+                    SwingUtilities.invokeLater(() -> {
+                        currentRound.updateContent("// 正在对外部脚本执行 CATIA Magic 编译器预检 (轮次 " + step + ")...\n\n" + toValidate);
+                        activeTab.refreshLayout();
+                    });
+
+                    lastError = dryRunValidate(project, wrapForTargetPackage(toValidate));
+                    if (lastError == null) {
+                        final String finalCode = toValidate;
+                        final LlmClient.ChatResult finalUsage = healUsage;
+                        final List<String> finalTotalLearned = activeTab.getLearnedKbFilesListSnapshot();
+                        SwingUtilities.invokeLater(() -> {
+                            currentRound.setDebugInfo(roundTitlePrompt, targetPkg, "(外部文件直接导入预检)", 0,
+                                    healingKbFilesTotal, finalTotalLearned, finalUsage);
+                            currentRound.markSuccess(finalCode);
+                            activeTab.selectOnlyThisRoundForApply(currentRound);
+                            activeTab.refreshLayout();
+                            enableActionButtons();
+                        });
+                        return;
+                    }
+
+                    if (attempt < maxAttempts) {
+                        final String err = lastError;
+                        SwingUtilities.invokeLater(() -> {
+                            currentRound.updateContent("// ⚠️ 外部脚本存在语法错误: " + err + "\n// 正在自动触发 AI 自愈修复 (第 " + step + " 次)...");
+                            activeTab.refreshLayout();
+                        });
+
+                        Set<String> learnedSoFar = new LinkedHashSet<>(activeTab.getLearnedKbFilesSnapshot());
+                        List<String> stepKbFiles = new ArrayList<>();
+                        String healingSupplement = groundingEngine.assembleHealingSupplement(
+                                kbPath, lastError, learnedSoFar, SysmlGroundingEngine.DEFAULT_HEALING_CHAR_BUDGET, stepKbFiles
+                        );
+
+                        List<String[]> baseMsgs = new ArrayList<>();
+                        baseMsgs.add(new String[]{"system", "你是 CATIA Magic 2026R2 的 SysML v2 编译器自愈专家。请修复外部导入的 SysML v2 脚本中的语法或引用错误，严禁输出 package 外层声明头和中文解释，仅输出修复后的完整纯 SysML v2 包内代码。"});
+                        baseMsgs.add(new String[]{"user", "请校验并修复以下外部导入的 SysML v2 脚本：\n" + toValidate});
+
+                        healUsage = llmClient.healWithHistory(
+                                apiUrl, apiKey, modelName, baseMsgs, toValidate, lastError, healingSupplement
+                        );
+                        candidateSysml = healUsage.content;
+                        for (String hf : stepKbFiles) {
+                            healingKbFilesTotal.add(hf + " (自愈补读)");
+                        }
+                    }
+                }
+
+                final String finalFailedCode = sanitizeSysMLText(candidateSysml);
+                final String finalErrorMsg = lastError;
+                final LlmClient.ChatResult finalUsage = healUsage;
+                final List<String> finalTotalLearned = activeTab.getLearnedKbFilesListSnapshot();
+                SwingUtilities.invokeLater(() -> {
+                    currentRound.setDebugInfo(roundTitlePrompt, targetPkg, "(外部文件直接导入预检)", 0,
+                            healingKbFilesTotal, finalTotalLearned, finalUsage);
+                    currentRound.markFailed(finalFailedCode, finalErrorMsg);
+                    activeTab.refreshLayout();
+                    enableActionButtons();
+                });
+            } catch (Exception ex) {
+                SwingUtilities.invokeLater(() -> {
+                    currentRound.markFailed("// 外部导入校验异常：" + ex.getMessage(), ex.getMessage());
+                    activeTab.refreshLayout();
+                    enableActionButtons();
+                });
+            }
+        });
+    }
+
     private void enableActionButtons() {
         generateBtn.setEnabled(true);
         applyBtn.setEnabled(true);
         newTopicBtn.setEnabled(true);
+        importFileBtn.setEnabled(true);
     }
 
     private void enforceHistoryLimit() {

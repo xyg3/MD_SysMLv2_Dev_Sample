@@ -13,5 +13,8 @@
 	
 	<runtime>
         <library name="sysmlv2exampleplugin.jar"/>
+        <library name="lib/pdfbox-2.0.32.jar"/>
+        <library name="lib/fontbox-2.0.32.jar"/>
+        <library name="lib/commons-logging-1.2.jar"/>
     </runtime>
 </plugin>
